@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>$(TargetDotnetVersion)-windows</TargetFramework>
+    <RootNamespace>WebViewControl</RootNamespace>
+    <AssemblyTitle>WebViewControl WPF</AssemblyTitle>
+    <Description>WebViewControl for WPF powered by WebView2</Description>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <PackageId>WebViewControl-WPF$(PackageSuffix)</PackageId>
+    <Configurations>Debug;Release;ReleaseAvalonia;ReleaseWPF;ReleaseAvaloniaRemoteDebugSupport</Configurations>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <DefineConstants>$(DefineConstants);WPF;WEBVIEW2</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'ReleaseWPF'">
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <!-- Everything that does not depend on the UI framework or on macOS is shared with the Avalonia project (see Native/UIThread.cs for the UI thread abstraction) -->
+  <ItemGroup>
+    <Compile Include="..\WebViewControl.Avalonia\**\*.cs" LinkBase="Shared"
+             Exclude="..\WebViewControl.Avalonia\bin\**;..\WebViewControl.Avalonia\obj\**;..\WebViewControl.Avalonia\Properties\**;..\WebViewControl.Avalonia\Mac\**;
+                      ..\WebViewControl.Avalonia\BaseControl.cs;..\WebViewControl.Avalonia\WebView.Avalonia.cs;..\WebViewControl.Avalonia\ResourcesManager.Avalonia.cs;
+                      ..\WebViewControl.Avalonia\Native\NativeBrowserHost.cs" />
+    <EmbeddedResource Include="..\WebViewControl.Avalonia\Resources\NativeBridge.js" LogicalName="WebViewControl.Native.NativeBridge.js" Link="Shared\Resources\NativeBridge.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="WebViewControl.nuspec" />
+    <PackageReference Include="Microsoft.Web.WebView2" />
+  </ItemGroup>
+
+</Project>

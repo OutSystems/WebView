@@ -1,15 +1,15 @@
 # WebViewControl.Avalonia (native web view)
 
-Avalonia `WebView` control that renders using the **web view of the operating system**, instead of bundling Chromium (CefGlue):
+Avalonia `WebView` control that renders using the **web view of the operating system**, instead of bundling Chromium (CEF was removed):
 
 | OS      | Engine      | Status |
 |---------|-------------|--------|
 | macOS   | `WKWebView` | supported. Verified on ARM64; the x64 code path (different Objective-C struct-return ABI) is implemented but **not yet tested** |
-| Windows | `WebView2`  | **not implemented yet** (`PlatformNotSupportedException` when a view is created) |
+| Windows | `WebView2`  | implemented (`Windows/WinBrowser.cs`, Evergreen WebView2 Runtime required); **not yet verified at runtime** |
 | Linux   | -           | not supported |
 
 It exposes the same API (same `WebViewControl` namespace and type names) as the `WebViewControl-Avalonia` package that `ReactViewControl.Avalonia`
-used before, so the code of ReactView, the sample and the tests did not need to change (apart from a few `#if NATIVE_WEBVIEW` blocks, see below).
+used before, so the code of ReactView, the sample and the tests did not need to change (apart from a few `#if NATIVE_WEBVIEW` blocks in ReactView, see below).
 
 ## Why
 
@@ -26,7 +26,8 @@ The web engine ships with the operating system, so it is neither bundled nor loa
 WebView (public API, Avalonia Control)
    ├── NativeBrowserHost : NativeControlHost       hosts the native view inside the Avalonia window
    └── INativeBrowser                              one implementation per operating system
-        └── MacBrowser                             WKWebView, driven through the Objective-C runtime (no native shim library)
+        ├── MacBrowser                             WKWebView, driven through the Objective-C runtime (no native shim library)
+        └── WinBrowser                             WebView2 (Microsoft.Web.WebView2.Core), hosted in a child HWND of the Avalonia window
 ```
 
 * **Resources**: `embedded://`, `custom://` and `local://` are registered as `WKURLSchemeHandler`s. Requests go through the same
@@ -42,7 +43,6 @@ WebView (public API, Avalonia Control)
 
 Things that behave differently or are not available (yet):
 
-* **No Windows implementation** (a `WebView2` backend can be added behind `INativeBrowser`).
 * **Synchronous waits on the UI thread** (`ExecutionEngine.EvaluateMethod<T>`, generated for methods returning values) are supported by running a nested
   application event loop while waiting, because WKWebView only delivers results through the UI thread. Prefer the async variants.
 * `ExternalResourceRequested`: `http(s)` requests cannot be intercepted by WKWebView, so it never fires.
@@ -74,6 +74,22 @@ The page is also inspectable from Safari's *Develop* menu.
 
 Set the `WEBVIEW_NATIVE_TRACE=1` environment variable to write the bridge traffic (resource requests and responses, messages from the page,
 page console output, failed `fetch`/XHR requests with their url, unhandled async exceptions) to the standard error.
+
+## WebView2 (Windows) specifics
+
+* The backend is compiled when building on Windows (`EnableWebView2`, see the root README) and uses only `Microsoft.Web.WebView2.Core`.
+* `embedded://`, `custom://` and `local://` are registered as custom schemes of the WebView2 environment and served through `WebResourceRequested`
+  (same pipeline, CORS headers and redirect handling as macOS).
+* `IsSecurityDisabled` becomes `--disable-web-security`. As the browser process is shared by all the views, the value of the first view created wins.
+  `GlobalSettings.AddCommandLineSwitch` switches are passed to the browser process, `CachePath` is the user data folder (deleted on exit unless `PersistCache`).
+* Views are created before being hosted: until the host has a size they are kept in an invisible, off-screen window so the page still renders.
+* `CloseDeveloperTools()` does nothing (WebView2 cannot close its DevTools window); F12 and `ShowDeveloperTools()` open it.
+* Unlike WebKit, Chromium delivers requests for `http(s)` normally; `ExternalResourceRequested` is still not raised.
+* Basic authentication challenges cannot be told apart from proxy ones (`isProxy` is always false); wrong credentials are not retried.
+
+## WPF
+
+`WebViewControl.Wpf` shares these sources and the WebView2 backend (hosted in an `HwndHost`, so the usual HWND "airspace" limits apply: nothing can be drawn over the web view). It is built on Windows only and has not been run yet.
 
 ## `#if NATIVE_WEBVIEW`
 

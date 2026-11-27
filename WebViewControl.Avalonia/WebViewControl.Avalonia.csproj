@@ -4,7 +4,7 @@
     <TargetFramework>$(TargetDotnetVersion)</TargetFramework>
     <RootNamespace>WebViewControl</RootNamespace>
     <AssemblyTitle>WebViewControl Avalonia</AssemblyTitle>
-    <Description>WebViewControl for Avalonia powered by the native web view of the operating system (WKWebView on macOS) instead of a bundled Chromium</Description>
+    <Description>WebViewControl for Avalonia powered by the native web view of the operating system (WKWebView on macOS, WebView2 on Windows) instead of a bundled Chromium</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Configuration></Configuration>
     <Company></Company>
@@ -12,11 +12,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>WebViewControl-Avalonia$(PackageSuffix)</PackageId>
     <Configurations>Debug;Release;ReleaseAvalonia;ReleaseWPF;ReleaseAvaloniaRemoteDebugSupport</Configurations>
-  </PropertyGroup>
-
-  <PropertyGroup>
-    <!-- the sources shared with the WPF (cef based) project have a few differences: no CefGlue types -->
-    <DefineConstants>$(DefineConstants);NATIVE_WEBVIEW</DefineConstants>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'ReleaseAvaloniaRemoteDebugSupport'">
@@ -29,20 +25,27 @@
     <Optimize>true</Optimize>
   </PropertyGroup>
 
-  <ItemGroup>
-    <Compile Include="..\WebViewControl\AssemblyCache.cs" Link="AssemblyCache.cs" />
-    <Compile Include="..\WebViewControl\GlobalSettings.cs" Link="GlobalSettings.cs" />
-    <Compile Include="..\WebViewControl\ProxyAuthentication.cs" Link="ProxyAuthentication.cs" />
-    <Compile Include="..\WebViewControl\RenderProcessTerminatedException.cs" Link="RenderProcessTerminatedException.cs" />
-    <Compile Include="..\WebViewControl\ResourcesManager.cs" Link="ResourcesManager.cs" />
-    <Compile Include="..\WebViewControl\ResourceUrl.cs" Link="ResourceUrl.cs" />
-    <Compile Include="..\WebViewControl\UnhandledAsyncExceptionEventArgs.cs" Link="UnhandledAsyncExceptionEventArgs.cs" />
-    <Compile Include="..\WebViewControl\UrlHelper.cs" Link="UrlHelper.cs" />
+  <PropertyGroup>
+    <!-- The WebView2 backend (Windows) is compiled when building on Windows. It can be forced with -p:EnableWebView2=true (e.g. to check that it compiles elsewhere).
+         macOS builds do not depend on the WebView2 package. -->
+    <EnableWebView2 Condition="'$(EnableWebView2)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">true</EnableWebView2>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableWebView2)' == 'true'">
+    <DefineConstants>$(DefineConstants);WEBVIEW2</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableWebView2)' != 'true'">
+    <Compile Remove="Windows\**" />
   </ItemGroup>
 
   <ItemGroup>
     <!--When we upload Avalonia here, we should increase the version of both WebViewControl.Avalonia as well as ReactViewControl.Avalonia-->
     <PackageReference Include="Avalonia" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableWebView2)' == 'true'">
+    <PackageReference Include="Microsoft.Web.WebView2" />
   </ItemGroup>
 
   <ItemGroup>

@@ -343,12 +343,6 @@
         });
     });
 
-    window.addEventListener("unhandledrejection", function (e) {
-        var reason = e.reason;
-        var info = describeError(reason);
-        post({ t: "jserr", message: info.message, name: info.name, stack: info.stack, url: "", line: 0, col: 0 });
-    });
-
     // ---- input ---------------------------------------------------------------------------------------------------
 
     ["keydown", "keypress", "keyup"].forEach(function (type) {

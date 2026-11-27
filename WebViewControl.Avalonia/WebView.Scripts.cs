@@ -6,7 +6,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Avalonia.Threading;
 using WebViewControl.Native;
 
 namespace WebViewControl {
@@ -432,7 +431,7 @@ namespace WebViewControl {
             }
 
             // scripts queued in sequence are sent to the browser together
-            Dispatcher.UIThread.Post(FlushScripts, DispatcherPriority.Normal);
+            UIThread.Post(FlushScripts);
             return task;
         }
 
@@ -565,7 +564,7 @@ namespace WebViewControl {
         /// (otherwise the UI thread would block the delivery of the very result it is waiting for).
         /// </summary>
         internal T WaitForResult<T>(Task<T> task) {
-            if (task.IsCompleted || !Dispatcher.UIThread.CheckAccess()) {
+            if (task.IsCompleted || !UIThread.CheckAccess()) {
                 return task.Result;
             }
 

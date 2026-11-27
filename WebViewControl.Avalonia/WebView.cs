@@ -98,6 +98,7 @@ namespace WebViewControl {
         private void Initialize() {
             // from now on the global settings cannot be changed
             Settings.IsLoaded = true;
+            UIThread.Capture();
 
             browser = NativeBrowserFactory.Create(this);
             host = new NativeBrowserHost(this, browser);

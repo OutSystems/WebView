@@ -22,7 +22,8 @@ namespace WebViewControl.Native {
             // the browser might have been created already (preloaded views), in that case the existing view is just attached
             owner.EnsureBrowserCreated(800, 600);
             browser.OnHostBoundsChanged(Bounds.Width, Bounds.Height, this.GetVisualRoot()?.RenderScaling ?? 1.0);
-            return browser.CreatePlatformHandle(parent);
+            var (handle, descriptor) = browser.CreateHostHandle(parent.Handle);
+            return new PlatformHandle(handle, descriptor);
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change) {

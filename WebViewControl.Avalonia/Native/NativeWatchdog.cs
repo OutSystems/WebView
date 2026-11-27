@@ -2,7 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
-using Avalonia.Threading;
 
 namespace WebViewControl.Native {
 
@@ -75,10 +74,10 @@ namespace WebViewControl.Native {
             try {
                 // probe the UI thread: the probe only runs (and refreshes the timestamp) when the UI thread is processing its queue
                 if (Interlocked.Exchange(ref uiProbePending, 1) == 0) {
-                    Dispatcher.UIThread.Post(() => {
+                    UIThread.Post(() => {
                         lastUiResponseAt = Stopwatch.GetTimestamp();
                         Interlocked.Exchange(ref uiProbePending, 0);
-                    }, DispatcherPriority.Send);
+                    }, highPriority: true);
                 }
 
                 var uiUnresponsiveMs = ElapsedMs(lastUiResponseAt);

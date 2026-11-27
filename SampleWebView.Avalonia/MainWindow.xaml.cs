@@ -8,7 +8,6 @@ namespace SampleWebView.Avalonia {
     internal class MainWindow : Window {
 
         public MainWindow() {
-            WebView.Settings.LogFile = "ceflog.txt";
             WebView.Settings.BackgroundColor = Color.Bisque;
             AvaloniaXamlLoader.Load(this);
 

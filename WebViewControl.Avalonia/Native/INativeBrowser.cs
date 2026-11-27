@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Specialized;
 using System.IO;
-using Avalonia.Platform;
 
 namespace WebViewControl.Native {
 
@@ -131,9 +130,10 @@ namespace WebViewControl.Native {
         void OnHostDetached();
 
         /// <summary>
-        /// Gets the handle to be hosted by the avalonia native control host.
+        /// Creates (or returns) the native handle to be hosted by the UI framework's native control host, a child of the <paramref name="parent"/> handle.
+        /// The descriptor tells the kind of handle ("NSView", "HWND").
         /// </summary>
-        IPlatformHandle CreatePlatformHandle(IPlatformHandle parent);
+        (IntPtr handle, string descriptor) CreateHostHandle(IntPtr parent);
 
         string Address { get; }
         string Title { get; }

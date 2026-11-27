@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.IO;
 using System.Threading;
-using Avalonia.Platform;
 using Avalonia.Threading;
 using static WebViewControl.Native.Mac.Objc;
 
@@ -264,16 +263,16 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
-        public IPlatformHandle CreatePlatformHandle(IPlatformHandle parent) {
+        public (IntPtr handle, string descriptor) CreateHostHandle(IntPtr parent) {
             Create(800, 600);
-            NativeTrace.Write($"attaching native view to host view (window={DescribeWindow(Send(parent.Handle, Sel("window")))})");
+            NativeTrace.Write($"attaching native view to host view (window={DescribeWindow(Send(parent, Sel("window")))})");
 
             if (hostView == IntPtr.Zero) {
                 hostView = New("NSView");
             }
             isHostAttached = true;
             UpdateWebViewParent();
-            return new PlatformHandle(hostView, "NSView");
+            return (hostView, "NSView");
         }
 
         private bool HostHasSize => hostWidth >= 1 && hostHeight >= 1;
@@ -603,22 +602,8 @@ namespace WebViewControl.Native.Mac {
 
             var task = request.Task;
             try {
-                var headers = new NameValueCollection();
-                // pages from a scheme are cross origin to the other schemes (module scripts, fetch, ...)
-                headers["Access-Control-Allow-Origin"] = "*";
-                headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
-                headers["Access-Control-Allow-Headers"] = "*";
-
                 var status = response?.StatusCode ?? 404;
-                if (response?.Headers != null) {
-                    foreach (var key in response.Headers.AllKeys) {
-                        headers[key] = response.Headers[key];
-                    }
-                }
-                if (status != 204 && status != 404) {
-                    headers["Content-Type"] = GetContentType(response?.MimeType);
-                }
-                headers["Content-Length"] = content.Length.ToString();
+                var headers = NativeResponseHeaders.Build(response, status, content.Length);
 
                 NativeTrace.Write($"resource response: {status} {headers["Content-Type"]} {content.Length} bytes {request.Url}");
 
@@ -637,14 +622,6 @@ namespace WebViewControl.Native.Mac {
             } finally {
                 Release(task);
             }
-        }
-
-        private static string GetContentType(string mimeType) {
-            if (string.IsNullOrEmpty(mimeType)) {
-                return "application/octet-stream";
-            }
-            var isText = mimeType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) || mimeType.Equals("application/json", StringComparison.OrdinalIgnoreCase);
-            return isText && !mimeType.Contains("charset", StringComparison.OrdinalIgnoreCase) ? mimeType + "; charset=utf-8" : mimeType;
         }
 
         // ---- helpers -------------------------------------------------------------------------------------------------

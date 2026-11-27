@@ -22,11 +22,7 @@
         <PackageVersion Include="Avalonia.Themes.Simple" Version="$(AvaloniaVersion)" />
         <PackageVersion Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
 
-        <PackageVersion Include="CefGlue.Avalonia" Version="$(CefGlueVersion)" />
-        <PackageVersion Include="CefGlue.WPF" Version="$(CefGlueVersion)" />
-
-        <PackageVersion Include="CefGlue.Avalonia.ARM64" Version="$(CefGlueVersion)" />
-        <PackageVersion Include="CefGlue.WPF.ARM64" Version="$(CefGlueVersion)" />
+        <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
 
         <PackageVersion Include="Microsoft.CSharp" Version="4.5.0" />
         <PackageVersion Include="System.Runtime.Loader" Version="4.3.0" />

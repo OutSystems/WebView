@@ -8,7 +8,7 @@ Reference of everything that was done to make the Avalonia version of ReactView 
 (WKWebView on macOS) instead of a bundled Chromium (CefGlue / `WebViewControl-Avalonia`), and of the problems found while running
 ODC Studio / Service Studio (PhoenixIDE) on top of it.
 
-> Status at the time of writing: macOS (ARM64) works end to end with the Sample and with Studio. **Windows has no implementation yet.**
+> Status at the time of writing: macOS (ARM64) works end to end with the Sample and with Studio. **Windows: the WebView2 backend (`Windows/WinBrowser.cs`) is implemented and CEF was removed from the repository (RDEV-10885), but the backend has not been run yet.**
 > Some of the latest changes are only partially verified, see [Status and open items](#10-status-and-open-items).
 
 ---
@@ -90,7 +90,8 @@ Key design decisions:
 | `Api/` | Public types ported from the WebView repo without any CEF dependency: `ResourceUrl`, `ResourceHandler`, `Request`, `ResourcesManager`, `GlobalSettings`, `EditCommands`, `JavascriptSerializer`, `ProxyAuthentication`, `RenderProcess*Exception`, delegates, ... |
 | `Native/INativeBrowser.cs` | The backend contract: `INativeBrowser`, `INativeBrowserOwner`, `ResourceRequest`, `ResourceResponse` (including `ReadContent`). |
 | `Native/NativeBrowserHost.cs` | `NativeControlHost` that creates/destroys the native view and reports the host size. |
-| `Native/NativeBrowserFactory.cs` | Chooses the backend per OS (macOS only for now; others throw `PlatformNotSupportedException`). |
+| `Native/NativeBrowserFactory.cs` | Chooses the backend per OS (macOS, Windows; others throw `PlatformNotSupportedException`). |
+| `Windows/WinBrowser.cs`, `Windows/Win32.cs`, `Windows/WinEventLoop.cs` | WebView2 backend, the Win32 interop (child/parking windows) and the nested message loop for synchronous waits. |
 | `Native/NativeJson.cs`, `Native/NativeObject.cs` | JSON conversion and reflection-based dispatch of the calls coming from JavaScript. |
 | `Native/NativeBridgeScript.cs` | Loads `Resources/NativeBridge.js` (embedded resource). |
 | `Native/NativeTrace.cs`, `Native/NativeWatchdog.cs` | Diagnostics (see [8](#8-diagnostics)). |
@@ -146,7 +147,7 @@ the TypeScript loader already used:
 * `window[name].method(...args)`: a proxy created by `__rv.defineObject`; every call posts `{t:'call'}` and returns a promise.
   Methods are the public instance methods of the registered .NET object, with the first letter in lower case.
 * Page to native messages (`t`): `ctx` (JS context ready), `call`, `bind`, `res` (result of a script run by native), `jserr`
-  (uncaught error / unhandled rejection), `console` (trace only), `f12`.
+  (uncaught error; unhandled promise rejections are not reported, as with cef, so the application's own handler is the only report), `console` (trace only), `f12`.
 * Native to page (`window.__rv`): `defineObject`, `undefineObject`, `bound`, `resolve`, `reject`, `reply`, `fail`,
   `setKeyboardDisabled`, `setContextMenuDisabled`, `setDeveloperKeysEnabled`, `setTrace`.
 * The benign `ResizeObserver loop ...` notice is **not** reported as an error (it is an `ErrorEvent` without an exception, repeats on
@@ -273,7 +274,7 @@ Chronological, with the way each one was verified.
 
 ## 7. Differences to the CefGlue based control (limitations)
 
-* **No Windows implementation** (`PlatformNotSupportedException`). A WebView2 backend can be added behind `INativeBrowser`.
+* **Windows** uses WebView2, see `WebViewControl.Avalonia/README.md` (WebView2 specifics).
 * **x64 Macs**: the code path (`objc_msgSend_stret` for struct returns) exists but was never executed.
 * **`ExternalResourceRequested` never fires**: `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
   must use a custom scheme (see the UI Editor images plan in [11.3](#113-open-ui-editor-images)).
@@ -367,10 +368,14 @@ Verification state of the latest work:
 * **Double-click on a screen node not opening the UI Editor** (`TreePresenter.OnDoubleClickNode` runs but `UIEditorProvider` is not reached):
   **cause not found.** Three silent early exits in the presenter chain and the watchdog were documented; the watchdog output of a failing
   attempt is needed. It may also be the same hidden-view problem (the UI Editor view is preloaded).
-* **WebView2 (Windows) backend**: the decision was to implement it, but it was **not implemented**.
-  A first attempt added the `Microsoft.Web.WebView2` package unconditionally; that was removed because macOS must not depend on any package.
-  The intended design: `INativeBrowser` implementation reusing `NativeBridge.js`, the resource pipeline, the object binding and the script queue;
-  `Microsoft.Web.WebView2.Core` only; custom scheme registrations for the three schemes; the package referenced only when building for Windows.
+* **WebView2 (Windows) backend**: implemented in `Windows/` (RDEV-10885), reusing `NativeBridge.js`, the resource pipeline, the object binding and
+  the script queue. `Microsoft.Web.WebView2` is referenced only when building on Windows (macOS must not depend on it). **Written on a Mac: it
+  compiles (checked with `-p:EnableWebView2=true`) but has not been run.** To check on Windows: Sample, tooltips/dialog sizing (parking window),
+  synchronous waits on the UI thread, keyboard focus when clicking from the web view to an Avalonia control, auth, certificate errors, popups.
+* **CEF removed**: the WPF project (`WebViewControl`, CefGlue) was deleted; its shared sources moved into `WebViewControl.Avalonia`. WPF is no longer supported.
+  A WPF control (`WebViewControl.Wpf`) was added back on top of the same WebView2 backend (shared sources linked from the Avalonia project, `HwndHost`
+  as the native host); **compiled only, never run**.
+  The JS contract name `cefglue.checkObjectBound` is kept because the TypeScript loader of ReactView still uses it.
 * **Packaging/versioning**: `Version` is 5.120.8 (the base was 5.120.7). Packages are consumed from a local NuGet feed. NuGet caches by version, so a
   rebuilt package with the same version needs the cached folders under `PhoenixIDE/packages/<id>/<version>` deleted. The README versioning rule
   (`<major>.<cef_version>.<patch>`) no longer applies to the Avalonia packages.
