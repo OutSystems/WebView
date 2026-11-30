@@ -129,6 +129,11 @@ namespace WebViewControl.Native.Mac {
                 Send(userContentController, Sel("addUserScript:"), userScript);
                 Release(userScript);
 
+                // reports the "accept" of the file inputs, in every frame (the view of ReactView is an iframe)
+                var acceptScript = Send(Send(Cls("WKUserScript"), Sel("alloc")), Sel("initWithSource:injectionTime:forMainFrameOnly:"), NSString(FileAcceptFilter.Script), 0L, (byte)0);
+                Send(userContentController, Sel("addUserScript:"), acceptScript);
+                Release(acceptScript);
+
                 // the web view works on a copy of the configuration, the preferences have to be set before it is created
                 var preferences = Send(configuration, Sel("preferences"));
                 SetDeveloperExtras(preferences, allowDeveloperTools);
@@ -487,10 +492,28 @@ namespace WebViewControl.Native.Mac {
 
         // ---- callbacks from the bridge class (UI thread) -------------------------------------------------------------
 
+        /// <summary>
+        /// The accept filter of the file input that was clicked last, used by the file panel that WebKit asks for right after.
+        /// </summary>
+        internal FileAcceptFilter LastFileAcceptFilter { get; private set; } = FileAcceptFilter.Parse(null);
+
         internal void OnScriptMessage(string json) {
-            if (json != null) {
-                owner.OnScriptMessage(json);
+            if (json == null) {
+                return;
             }
+            if (json.Contains("\"" + FileAcceptFilter.MessageType + "\"")) {
+                try {
+                    using (var message = System.Text.Json.JsonDocument.Parse(json)) {
+                        if (message.RootElement.TryGetProperty("accept", out var accept)) {
+                            LastFileAcceptFilter = FileAcceptFilter.Parse(accept.GetString());
+                        }
+                    }
+                } catch (System.Text.Json.JsonException) {
+                    LastFileAcceptFilter = FileAcceptFilter.Parse(null);
+                }
+                return;
+            }
+            owner.OnScriptMessage(json);
         }
 
         internal bool OnNavigationRequested(string url, string method, bool isMainFrame, bool isBackForward) => owner.OnNavigating(url, method, isMainFrame, isBackForward);

@@ -204,10 +204,56 @@ namespace WebViewControl.Native.Mac {
             Send(panel, Sel("setCanChooseDirectories:"), SendBool(parameters, Sel("allowsDirectories")));
             Send(panel, Sel("setAllowsMultipleSelection:"), SendBool(parameters, Sel("allowsMultipleSelection")));
 
+            ApplyAcceptFilter(panel, browser.LastFileAcceptFilter);
+
             // runModal blocks until the user answers, so the handler is completed before this callback returns
             const long NSModalResponseOK = 1;
             var urls = SendLong(panel, Sel("runModal")) == NSModalResponseOK ? Send(panel, Sel("URLs")) : IntPtr.Zero;
             Block.Call(completionHandler, urls);
+        }
+
+        // Restricts the panel to the types of the "accept" attribute. Needs UTType (macOS 11), without it every file can be chosen.
+        private static void ApplyAcceptFilter(IntPtr panel, FileAcceptFilter filter) {
+            if (filter.IsEmpty) {
+                return;
+            }
+            dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", 2 /* RTLD_NOW */);
+            var utType = Cls("UTType");
+            if (utType == IntPtr.Zero) {
+                return;
+            }
+
+            var types = Send(Cls("NSMutableArray"), Sel("array"));
+            void Add(IntPtr type) {
+                if (type != IntPtr.Zero) {
+                    Send(types, Sel("addObject:"), type);
+                }
+            }
+
+            foreach (var extension in filter.Extensions) {
+                Add(Send(utType, Sel("typeWithFilenameExtension:"), NSString(extension)));
+            }
+            foreach (var mimeType in filter.MimeTypes) {
+                switch (mimeType) {
+                    case "image/*":
+                        Add(Send(utType, Sel("typeWithIdentifier:"), NSString("public.image")));
+                        break;
+                    case "audio/*":
+                        Add(Send(utType, Sel("typeWithIdentifier:"), NSString("public.audio")));
+                        break;
+                    case "video/*":
+                        Add(Send(utType, Sel("typeWithIdentifier:"), NSString("public.movie")));
+                        break;
+                    default:
+                        Add(Send(utType, Sel("typeWithMIMEType:"), NSString(mimeType)));
+                        break;
+                }
+            }
+
+            // when none of the entries is a known type, keep the panel unrestricted instead of one that cannot select anything
+            if (SendLong(types, Sel("count")) > 0) {
+                Send(panel, Sel("setAllowedContentTypes:"), types);
+            }
         }
 
         private static void RunPanel(IntPtr self, JavascriptDialogKind kind, IntPtr message, IntPtr defaultValue, IntPtr completionHandler) {
