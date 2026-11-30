@@ -16,17 +16,30 @@ namespace WebViewControl.Native.Mac {
 
         public const string Script = @"
 (function () {
-    document.addEventListener('click', function (e) {
-        var input = e.target;
-        if (!input || input.tagName !== 'INPUT' || input.type !== 'file') {
-            return;
-        }
+    var report = function (input) {
         try {
             window.webkit.messageHandlers.rvBridge.postMessage(JSON.stringify({ t: '" + MessageType + @"', accept: input.accept || '' }));
         } catch (err) {
             // ignore
         }
+    };
+
+    // a click on the input itself (e.g. through a label)
+    document.addEventListener('click', function (e) {
+        var input = e.target;
+        if (input && input.tagName === 'INPUT' && input.type === 'file') {
+            report(input);
+        }
     }, true);
+
+    // the pages open the chooser with input.click() from a button
+    var originalClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () {
+        if (this.type === 'file') {
+            report(this);
+        }
+        return originalClick.apply(this, arguments);
+    };
 })();";
 
         public IReadOnlyList<string> Extensions { get; }

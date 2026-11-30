@@ -16,6 +16,8 @@ namespace WebViewControl.Native.Mac {
 
         private const string ClassName = "RVNativeWebViewBridge";
 
+        private const int OpenPanelDelayInMilliseconds = 50;
+
         private static readonly object InitializationLock = new object();
         private static readonly ConcurrentDictionary<IntPtr, MacBrowser> Instances = new ConcurrentDictionary<IntPtr, MacBrowser>();
 
@@ -199,14 +201,27 @@ namespace WebViewControl.Native.Mac {
                 return;
             }
 
+            var allowsDirectories = SendBool(parameters, Sel("allowsDirectories"));
+            var allowsMultipleSelection = SendBool(parameters, Sel("allowsMultipleSelection"));
+
+            // WebKit asks for the panel before it delivers the message with the "accept" of the input that was clicked, which the page
+            // posted first. The panel is shown a moment later so that the message is handled by then. The handler outlives this callback.
+            var handler = Block_copy(completionHandler);
+            Avalonia.Threading.DispatcherTimer.RunOnce(() => browser.Guard(() => {
+                ShowOpenPanel(browser.LastFileAcceptFilter, allowsDirectories, allowsMultipleSelection, handler);
+                Block_release(handler);
+            }), TimeSpan.FromMilliseconds(OpenPanelDelayInMilliseconds));
+        }
+
+        private static void ShowOpenPanel(FileAcceptFilter filter, byte allowsDirectories, byte allowsMultipleSelection, IntPtr completionHandler) {
             var panel = Send(Cls("NSOpenPanel"), Sel("openPanel"));
             Send(panel, Sel("setCanChooseFiles:"), (byte)1);
-            Send(panel, Sel("setCanChooseDirectories:"), SendBool(parameters, Sel("allowsDirectories")));
-            Send(panel, Sel("setAllowsMultipleSelection:"), SendBool(parameters, Sel("allowsMultipleSelection")));
+            Send(panel, Sel("setCanChooseDirectories:"), allowsDirectories);
+            Send(panel, Sel("setAllowsMultipleSelection:"), allowsMultipleSelection);
 
-            ApplyAcceptFilter(panel, browser.LastFileAcceptFilter);
+            ApplyAcceptFilter(panel, filter);
 
-            // runModal blocks until the user answers, so the handler is completed before this callback returns
+            // runModal blocks until the user answers
             const long NSModalResponseOK = 1;
             var urls = SendLong(panel, Sel("runModal")) == NSModalResponseOK ? Send(panel, Sel("URLs")) : IntPtr.Zero;
             Block.Call(completionHandler, urls);
