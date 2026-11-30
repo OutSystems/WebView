@@ -61,6 +61,11 @@ namespace WebViewControl.Native {
         public NameValueCollection Headers { get; protected set; }
 
         /// <summary>
+        /// What the page is loading (a script, a stylesheet...), when the native web view says it. The cef based web view always did.
+        /// </summary>
+        public ResourceType ResourceType { get; protected set; }
+
+        /// <summary>
         /// Completes the request. A null response completes the request with a 404.
         /// </summary>
         public abstract void Complete(ResourceResponse response);
@@ -134,6 +139,12 @@ namespace WebViewControl.Native {
         /// The descriptor tells the kind of handle ("NSView", "HWND").
         /// </summary>
         (IntPtr handle, string descriptor) CreateHostHandle(IntPtr parent);
+
+        /// <summary>
+        /// The color of what is behind the web view (a background found in the controls around its host). A web view that was just hosted shows
+        /// it until it has drawn its first frame. Optional: without it the background color of the global settings is used.
+        /// </summary>
+        void SetHostBackgroundColor(System.Drawing.Color color) { }
 
         string Address { get; }
         string Title { get; }

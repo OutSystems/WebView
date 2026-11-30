@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.VisualTree;
 
@@ -21,9 +23,30 @@ namespace WebViewControl.Native {
         protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent) {
             // the browser might have been created already (preloaded views), in that case the existing view is just attached
             owner.EnsureBrowserCreated(800, 600);
+            if (FindBackgroundColor() is { } background) {
+                browser.SetHostBackgroundColor(background);
+            }
             browser.OnHostBoundsChanged(Bounds.Width, Bounds.Height, this.GetVisualRoot()?.RenderScaling ?? 1.0);
             var (handle, descriptor) = browser.CreateHostHandle(parent.Handle);
             return new PlatformHandle(handle, descriptor);
+        }
+
+        /// <summary>
+        /// The first solid background found going up from this control: what the user sees behind the web view until it has drawn.
+        /// </summary>
+        private System.Drawing.Color? FindBackgroundColor() {
+            foreach (var ancestor in this.GetVisualAncestors()) {
+                IBrush background = ancestor switch {
+                    Border border => border.Background,
+                    TemplatedControl templated => templated.Background,
+                    Panel panel => panel.Background,
+                    _ => null
+                };
+                if (background is ISolidColorBrush { Color.A: > 0 } solid) {
+                    return System.Drawing.Color.FromArgb(255, solid.Color.R, solid.Color.G, solid.Color.B);
+                }
+            }
+            return null;
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change) {

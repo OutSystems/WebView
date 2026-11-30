@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,6 +29,25 @@ namespace WebViewControl.Native.Win {
             Url = url;
             Method = method;
             Headers = headers;
+            ResourceType = ToResourceType(args.ResourceContext);
+        }
+
+        private static ResourceType ToResourceType(CoreWebView2WebResourceContext context) {
+            switch (context) {
+                case CoreWebView2WebResourceContext.Stylesheet:
+                    return ResourceType.Stylesheet;
+                case CoreWebView2WebResourceContext.Script:
+                    return ResourceType.Script;
+                case CoreWebView2WebResourceContext.Image:
+                    return ResourceType.Image;
+                case CoreWebView2WebResourceContext.Font:
+                    return ResourceType.FontResource;
+                case CoreWebView2WebResourceContext.XmlHttpRequest:
+                case CoreWebView2WebResourceContext.Fetch:
+                    return ResourceType.Xhr;
+                default:
+                    return ResourceType.Unknown;
+            }
         }
 
         public override void Complete(ResourceResponse response) {
@@ -47,6 +67,49 @@ namespace WebViewControl.Native.Win {
             }
 
             browser.RunOnUIThread(() => browser.SendResponse(args, deferral, Url, response, content), () => deferral.Complete());
+        }
+    }
+
+    /// <summary>
+    /// The window class of the window that hosts a web view in the avalonia window. Its background is the background color of the web views: a web view
+    /// that was just moved into its host draws nothing for a moment, and an unpainted child of a transparent avalonia window (a popup such as a
+    /// tooltip) is shown black.
+    /// </summary>
+    internal static class HostWindowClass {
+
+        private const string ClassNamePrefix = "WebViewControlHost_";
+        private const int ClassAlreadyExists = 1410;
+
+        // a class per color: the background of a class is shared by its windows, and the hosts do not all sit on the same color
+        private static readonly Dictionary<int, string> names = new Dictionary<int, string>();
+
+        public static string NameFor(Color color) {
+            lock (names) {
+                var key = color.ToArgb();
+                if (!names.TryGetValue(key, out var name)) {
+                    name = Register(color);
+                    names[key] = name;
+                }
+                return name;
+            }
+        }
+
+        private static string Register(Color color) {
+            var className = ClassNamePrefix + (color.R << 16 | color.G << 8 | color.B).ToString("X6");
+            var instance = Win32.GetModuleHandle(null);
+            var defaultProcedure = NativeLibrary.GetExport(NativeLibrary.Load("user32.dll"), "DefWindowProcW");
+            var windowClass = new Win32.WNDCLASSEX {
+                cbSize = (uint)Marshal.SizeOf<Win32.WNDCLASSEX>(),
+                lpfnWndProc = defaultProcedure,
+                hInstance = instance,
+                hbrBackground = Win32.CreateSolidBrush((uint)(color.R | color.G << 8 | color.B << 16)),
+                lpszClassName = className
+            };
+
+            if (Win32.RegisterClassEx(ref windowClass) == 0 && Marshal.GetLastWin32Error() != ClassAlreadyExists) {
+                return "Static"; // without a background, the same as before
+            }
+            return className;
         }
     }
 
@@ -82,6 +145,14 @@ namespace WebViewControl.Native.Win {
         private double scaling = 1.0;
         private int preloadWidth = 800;
         private int preloadHeight = 600;
+
+        // The size and scale the web view had in its host. While it is parked (its tab is not the selected one) it keeps them: the page would
+        // lay itself out again for another size when parked and once more when the tab is shown, and the tab would show the wrong layout for a moment.
+        private Rectangle? lastHostBounds;
+        private double lastHostScaling = 1.0;
+
+        // The color behind the host, found in the avalonia controls around it: the background a view has while it has not drawn yet
+        private Color? hostBackground;
 
         private bool allowDeveloperTools;
         private double zoomFactor = 1.0;
@@ -147,19 +218,24 @@ namespace WebViewControl.Native.Win {
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(bool disableWebSecurity) {
             var settings = WebView.Settings;
 
-            var options = new CoreWebView2EnvironmentOptions {
-                AdditionalBrowserArguments = BuildBrowserArguments(settings, disableWebSecurity)
-            };
-
             // the schemes have to be registered so they behave like http(s) (authority, secure context, cors)
+            var registrations = new List<CoreWebView2CustomSchemeRegistration>();
             foreach (var scheme in Schemes) {
                 var registration = new CoreWebView2CustomSchemeRegistration(scheme) {
                     TreatAsSecure = true,
                     HasAuthorityComponent = true
                 };
                 registration.AllowedOrigins.Add("*");
-                options.CustomSchemeRegistrations.Add(registration);
+                registrations.Add(registration);
             }
+
+            // CustomSchemeRegistrations is null unless the options are created with the list of registrations
+            var options = new CoreWebView2EnvironmentOptions(
+                additionalBrowserArguments: BuildBrowserArguments(settings, disableWebSecurity),
+                language: null,
+                targetCompatibleBrowserVersion: null,
+                allowSingleSignOnUsingOSPrimaryAccount: false,
+                customSchemeRegistrations: registrations);
 
             string userDataFolder;
             if (settings.PersistCache) {
@@ -189,7 +265,7 @@ namespace WebViewControl.Native.Win {
 
             foreach (var item in settings.CommandLineSwitches) {
                 var name = item.Key.StartsWith("-") ? item.Key : "--" + item.Key;
-                if (name == "--disable-features") {
+                if (name == "--disable-features" && item.Value != null) {
                     disabledFeatures.AddRange(item.Value.Split(','));
                 } else {
                     arguments.Add(string.IsNullOrEmpty(item.Value) ? name : $"{name}={item.Value}");
@@ -229,7 +305,9 @@ namespace WebViewControl.Native.Win {
 
             var color = settings.BackgroundColor;
             controller.DefaultBackgroundColor = Color.FromArgb(255, color.R, color.G, color.B);
-            controller.AllowExternalDrop = false; // dropping a file would navigate away from the application
+            // The default. Turning it off also stops the drags that start inside the page (an entity dragged from the tree to a flow): the drops
+            // of a WebView2 go through the drop target of its window. The cef based web view accepted external drops too, the pages handle them.
+            controller.AllowExternalDrop = true;
             controller.ShouldDetectMonitorScaleChanges = false; // the scale is the one of the avalonia host
             controller.ZoomFactor = zoomFactor;
 
@@ -264,19 +342,24 @@ namespace WebViewControl.Native.Win {
 
             // a visible (not minimized) top level window, far outside of the screen: the web views kept in it render normally, the user never sees it
             parkingWindow = Win32.CreateWindowEx(Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_NOACTIVATE, "Static", "WebViewControl parking window",
-                                                 Win32.WS_POPUP | Win32.WS_CLIPCHILDREN, -32000, -32000, 1920, 1200, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                                                 Win32.WS_POPUP | Win32.WS_CLIPCHILDREN, -32000, -32000, 4096, 2560, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (parkingWindow == IntPtr.Zero) {
                 throw new InvalidOperationException("Could not create the window that hosts the web views until they are attached");
             }
             Win32.ShowWindow(parkingWindow, Win32.SW_SHOWNOACTIVATE);
         }
 
+        public void SetHostBackgroundColor(Color color) {
+            hostBackground = color;
+        }
+
         public (IntPtr handle, string descriptor) CreateHostHandle(IntPtr parent) {
             Create(800, 600);
 
             if (hostWindow == IntPtr.Zero || !Win32.IsWindow(hostWindow)) {
-                hostWindow = Win32.CreateWindowEx(0, "Static", string.Empty, Win32.WS_CHILD | Win32.WS_VISIBLE | Win32.WS_CLIPCHILDREN | Win32.WS_CLIPSIBLINGS,
-                                                  0, 0, 1, 1, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                // Not WS_CLIPCHILDREN: the window paints its background under the web view, which shows until the web view draws its first frame
+                hostWindow = Win32.CreateWindowEx(0, HostWindowClass.NameFor(hostBackground ?? WebView.Settings.BackgroundColor), string.Empty, Win32.WS_CHILD | Win32.WS_VISIBLE | Win32.WS_CLIPSIBLINGS,
+                                                  0, 0, 1, 1, parent, IntPtr.Zero, Win32.GetModuleHandle(null), IntPtr.Zero);
                 if (hostWindow == IntPtr.Zero) {
                     throw new InvalidOperationException("Could not create the window that hosts the web view");
                 }
@@ -310,7 +393,7 @@ namespace WebViewControl.Native.Win {
 
         /// <summary>
         /// The web view is inside the avalonia host while the host has a size, and has the size of the host. Otherwise it is parked
-        /// and keeps the size it was preloaded with (see the comment of <see cref="hostWindow"/>).
+        /// and keeps the size it last had in a host, or the size it was preloaded with when it never had one (see the comment of <see cref="hostWindow"/>).
         /// </summary>
         private void UpdateWebViewParent() {
             if (controller == null || core == null) {
@@ -320,15 +403,18 @@ namespace WebViewControl.Native.Win {
             if (isHostAttached && HostHasSize && hostWindow != IntPtr.Zero) {
                 if (controller.ParentWindow != hostWindow) {
                     controller.ParentWindow = hostWindow;
+                    controller.NotifyParentWindowPositionChanged();
                 }
-                controller.RasterizationScale = scaling;
-                controller.Bounds = new Rectangle(0, 0, (int)Math.Round(hostWidth * scaling), (int)Math.Round(hostHeight * scaling));
+                lastHostScaling = scaling;
+                lastHostBounds = new Rectangle(0, 0, (int)Math.Round(hostWidth * scaling), (int)Math.Round(hostHeight * scaling));
+                controller.RasterizationScale = lastHostScaling;
+                controller.Bounds = lastHostBounds.Value;
             } else {
                 if (controller.ParentWindow != parkingWindow) {
                     controller.ParentWindow = parkingWindow;
                 }
-                controller.RasterizationScale = 1.0;
-                controller.Bounds = new Rectangle(0, 0, preloadWidth, preloadHeight);
+                controller.RasterizationScale = lastHostBounds.HasValue ? lastHostScaling : 1.0;
+                controller.Bounds = lastHostBounds ?? new Rectangle(0, 0, preloadWidth, preloadHeight);
             }
             controller.IsVisible = true;
         }

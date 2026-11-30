@@ -49,6 +49,22 @@
     });
 })();
 
+// A file dropped on a page that does not handle it replaces the page with the file. The pages of the applications handle the drops they want
+// (the drop is cancelled), so what reaches the window uncancelled is dropped on nothing, apart from the file inputs, which take their files from it.
+(function () {
+    window.addEventListener("drop", function (e) {
+        var types = e.dataTransfer && e.dataTransfer.types ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+        if (e.defaultPrevented || types.indexOf("Files") < 0) {
+            return;
+        }
+        var path = e.composedPath ? e.composedPath() : [];
+        var isFileInput = path.some(function (el) { return el && el.tagName === "INPUT" && el.type === "file"; });
+        if (!isFileInput) {
+            e.preventDefault();
+        }
+    }, false);
+})();
+
 // TEMPORARY drag and drop tracing (needs WEBVIEW_NATIVE_TRACE=1); remove after the investigation.
 // Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
 (function () {

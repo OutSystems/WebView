@@ -77,7 +77,7 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 
 ## WebView2 (Windows) specifics
 
-* The backend is compiled when building on Windows (`EnableWebView2`, see the root README) and uses only `Microsoft.Web.WebView2.Core`.
+* The backend is always compiled (`EnableWebView2`, see the root README), so a package built on macOS also runs on Windows. It uses only `Microsoft.Web.WebView2.Core`.
 * `embedded://`, `custom://` and `local://` are registered as custom schemes of the WebView2 environment and served through `WebResourceRequested`
   (same pipeline, CORS headers and redirect handling as macOS).
 * `IsSecurityDisabled` becomes `--disable-web-security`. As the browser process is shared by all the views, the value of the first view created wins.

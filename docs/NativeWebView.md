@@ -369,7 +369,7 @@ Verification state of the latest work:
   **cause not found.** Three silent early exits in the presenter chain and the watchdog were documented; the watchdog output of a failing
   attempt is needed. It may also be the same hidden-view problem (the UI Editor view is preloaded).
 * **WebView2 (Windows) backend**: implemented in `Windows/` (RDEV-10885), reusing `NativeBridge.js`, the resource pipeline, the object binding and
-  the script queue. `Microsoft.Web.WebView2` is referenced only when building on Windows (macOS must not depend on it). **Written on a Mac: it
+  the script queue. `Microsoft.Web.WebView2` is always referenced and the backend always compiled: a package is shared by macOS and Windows (same id per platform, e.g. -ARM64), and one built on macOS without the backend fails on Windows with `PlatformNotSupportedException`. **Written on a Mac: it
   compiles (checked with `-p:EnableWebView2=true`) but has not been run.** To check on Windows: Sample, tooltips/dialog sizing (parking window),
   synchronous waits on the UI thread, keyboard focus when clicking from the web view to an Avalonia control, auth, certificate errors, popups.
 * **CEF removed**: the WPF project (`WebViewControl`, CefGlue) was deleted; its shared sources moved into `WebViewControl.Avalonia`. WPF is no longer supported.

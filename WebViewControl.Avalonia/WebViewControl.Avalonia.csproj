@@ -26,9 +26,9 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <!-- The WebView2 backend (Windows) is compiled when building on Windows. It can be forced with -p:EnableWebView2=true (e.g. to check that it compiles elsewhere).
-         macOS builds do not depend on the WebView2 package. -->
-    <EnableWebView2 Condition="'$(EnableWebView2)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">true</EnableWebView2>
+    <!-- The WebView2 backend (Windows) is always compiled: one package serves macOS and Windows (they share the package id of a platform,
+         e.g. -ARM64), whichever OS it was built on. -p:EnableWebView2=false builds without it. -->
+    <EnableWebView2 Condition="'$(EnableWebView2)' == ''">true</EnableWebView2>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(EnableWebView2)' == 'true'">

@@ -35,7 +35,7 @@ It provides the following features:
 - `WebViewControl.Wpf`: the WPF control. It compiles the shared sources of the Avalonia project (links) and hosts the same WebView2 backend in an `HwndHost`; only the UI framework glue (`WebView.Wpf.cs`, `NativeBrowserHost.cs`, `BaseControl.cs`) is its own. `Native/UIThread.cs` abstracts the UI thread.
 
 ## Building
-The WebView2 backend is compiled when building on Windows (it can be forced with `-p:EnableWebView2=true`); builds on macOS do not depend on the WebView2 package.
+The WebView2 backend (Windows) is always compiled, whatever the OS of the build, so one package serves macOS and Windows (`-p:EnableWebView2=false` builds without it). The package depends on `Microsoft.Web.WebView2`, which macOS does not use.
 
 ## Releases
 Binaries are released on NuGet.

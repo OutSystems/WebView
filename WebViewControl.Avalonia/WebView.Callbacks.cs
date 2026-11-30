@@ -29,7 +29,7 @@ namespace WebViewControl {
             Task.Run(async () => {
                 ResourceResponse response = null;
                 try {
-                    var resourceHandler = new ResourceHandler(request.Method, request.Url, GetRequestUrl(request.Url, ResourceType.Unknown), request.Headers, e => ForwardUnhandledAsyncException(e));
+                    var resourceHandler = new ResourceHandler(request.Method, request.Url, GetRequestUrl(request.Url, request.ResourceType), request.Headers, e => ForwardUnhandledAsyncException(e));
                     await HandleResourceRequest(resourceHandler).ConfigureAwait(false);
                     if (resourceHandler.Handled) {
                         response = await CreateResponseAsync(resourceHandler, redirectsFollowed: 0).ConfigureAwait(false);
@@ -65,9 +65,13 @@ namespace WebViewControl {
                     return;
                 }
 
+                // the reason goes with the url: it is what the loader shows the user, and the cef based web view never failed without saying which
+                var reason = ResourcesManager.DescribeMissingResource(urlWithoutQuery.Uri);
+                NativeTrace.Write($"embedded resource not found: {url}: {reason}");
+
                 var resourceLoadFailed = ResourceLoadFailed;
                 if (resourceLoadFailed != null) {
-                    resourceLoadFailed(url.ToString());
+                    resourceLoadFailed($"{url} ({reason})");
                 } else {
                     ForwardUnhandledAsyncException(new InvalidOperationException("Resource not found: " + url));
                 }

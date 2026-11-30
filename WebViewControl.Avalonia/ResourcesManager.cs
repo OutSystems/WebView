@@ -47,6 +47,25 @@ namespace WebViewControl {
             return stream;
         }
 
+        /// <summary>
+        /// Says why an embedded resource url has no resource: the assembly was not found, or it has no resource with the name that is looked up.
+        /// </summary>
+        internal static string DescribeMissingResource(Uri url) {
+            try {
+                var resourcePath = ResourceUrl.GetEmbeddedResourcePath(url);
+                var assembly = cache.ResolveResourceAssembly(url, false);
+                if (assembly == null) {
+                    return $"assembly '{resourcePath.First()}' was not found (not loaded, and not in {AppDomain.CurrentDomain.BaseDirectory})";
+                }
+                var resourceName = ComputeEmbeddedResourceName(resourcePath.First(), resourcePath.Skip(1));
+                var fileName = resourcePath.Last();
+                var similar = assembly.GetManifestResourceNames().Where(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase)).Take(3).ToArray();
+                return $"'{assembly.GetName().Name}' has no resource '{resourceName}'; resources ending with '{fileName}': {(similar.Length == 0 ? "none" : string.Join(", ", similar))}";
+            } catch (Exception e) {
+                return $"{e.GetType().Name}: {e.Message}";
+            }
+        }
+
         public static Stream GetResourceWithFullPath(Assembly assembly, IEnumerable<string> resourcePath) {
             return InternalTryGetResource(assembly, resourcePath.First(), resourcePath.Skip(1), true);
         }
