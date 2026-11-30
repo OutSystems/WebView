@@ -24,6 +24,31 @@
     };
 })();
 
+// A drag whose source did not set dataTransfer.effectAllowed only allows "copyMove" in WebKit (setting it at dragstart does not last: the
+// drop targets see "copyMove" anyway). A drop target can ask for another effect (the design system drop targets answer "link" when the drop
+// updates a link, e.g. an entity dropped on a flow): WebKit then refuses the drop, it raises dragleave and dragend instead of drop. Chromium
+// accepted any effect. An effect the drag does not allow is replaced by one it allows.
+(function () {
+    var dataTransfer = window.DataTransfer;
+    var descriptor = dataTransfer && dataTransfer.prototype && Object.getOwnPropertyDescriptor(dataTransfer.prototype, "dropEffect");
+    if (!descriptor || !descriptor.set) {
+        return;
+    }
+
+    Object.defineProperty(dataTransfer.prototype, "dropEffect", {
+        configurable: true,
+        enumerable: descriptor.enumerable,
+        get: descriptor.get,
+        set: function (value) {
+            var allowed = this.effectAllowed;
+            if (value === "link" && !/link|all|uninitialized/i.test(allowed)) {
+                value = /move/i.test(allowed) ? "move" : "copy";
+            }
+            descriptor.set.call(this, value);
+        }
+    });
+})();
+
 // TEMPORARY drag and drop tracing (needs WEBVIEW_NATIVE_TRACE=1); remove after the investigation.
 // Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
 (function () {
@@ -76,6 +101,26 @@
                     log("[DND] drop data type=" + type + " length=" + (value ? value.length : 0) + " value=" + (value || "").substring(0, 60));
                 });
             }
+        }, true);
+    });
+    // the outcome of the page handlers, read once the event finished dispatching: a drop is only delivered when dragenter/dragover were cancelled
+    // and the drop effect is not "none". Logged when the outcome, or the element under the pointer, changes (restarts on every dragstart)
+    var lastOutcome = {};
+    document.addEventListener("dragstart", function () { lastOutcome = {}; }, true);
+    ["dragenter", "dragover"].forEach(function (name) {
+        document.addEventListener(name, function (e) {
+            var path = e.composedPath ? e.composedPath() : [];
+            var element = path[0] && path[0].tagName ? path[0].tagName + "." + (path[0].getAttribute("class") || "") : "?";
+            setTimeout(function () {
+                var dt = e.dataTransfer;
+                var key = e.defaultPrevented + "/" + (dt && dt.dropEffect) + "/" + element;
+                if (lastOutcome[name] === key) {
+                    return;
+                }
+                lastOutcome[name] = key;
+                log("[DND] outcome " + name + " cancelled=" + e.defaultPrevented + " dropEffect=" + (dt && dt.dropEffect) + " effectAllowed=" + (dt && dt.effectAllowed) +
+                    " realTarget=" + element + " xy=" + e.clientX + "," + e.clientY);
+            }, 0);
         }, true);
     });
     // after the page handlers ran (bubble phase on window): was the event accepted as a drop target? (a drop only happens when dragenter/dragover were cancelled

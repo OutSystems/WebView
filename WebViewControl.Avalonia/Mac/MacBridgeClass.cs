@@ -68,6 +68,7 @@ namespace WebViewControl.Native.Mac {
                     .AddMethod("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunAlertPanel, "v@:@@@@?")
                     .AddMethod("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunConfirmPanel, "v@:@@@@?")
                     .AddMethod("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunTextInputPanel, "v@:@@@@@?")
+                    .AddMethod("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunOpenPanel, "v@:@@@@?")
                     .Register();
             }
         }
@@ -187,6 +188,26 @@ namespace WebViewControl.Native.Mac {
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
         private static void RunTextInputPanel(IntPtr self, IntPtr selector, IntPtr webView, IntPtr prompt, IntPtr defaultText, IntPtr frame, IntPtr completionHandler) {
             RunPanel(self, JavascriptDialogKind.Prompt, prompt, defaultText, completionHandler);
+        }
+
+        // Without this method WebKit silently ignores clicks on <input type="file">, so the file dialog never opens.
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+        private static void RunOpenPanel(IntPtr self, IntPtr selector, IntPtr webView, IntPtr parameters, IntPtr frame, IntPtr completionHandler) {
+            var browser = Owner(self);
+            if (browser == null) {
+                Block.Call(completionHandler, IntPtr.Zero);
+                return;
+            }
+
+            var panel = Send(Cls("NSOpenPanel"), Sel("openPanel"));
+            Send(panel, Sel("setCanChooseFiles:"), (byte)1);
+            Send(panel, Sel("setCanChooseDirectories:"), SendBool(parameters, Sel("allowsDirectories")));
+            Send(panel, Sel("setAllowsMultipleSelection:"), SendBool(parameters, Sel("allowsMultipleSelection")));
+
+            // runModal blocks until the user answers, so the handler is completed before this callback returns
+            const long NSModalResponseOK = 1;
+            var urls = SendLong(panel, Sel("runModal")) == NSModalResponseOK ? Send(panel, Sel("URLs")) : IntPtr.Zero;
+            Block.Call(completionHandler, urls);
         }
 
         private static void RunPanel(IntPtr self, JavascriptDialogKind kind, IntPtr message, IntPtr defaultValue, IntPtr completionHandler) {
