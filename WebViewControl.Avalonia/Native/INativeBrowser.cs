@@ -90,6 +90,10 @@ namespace WebViewControl.Native {
         /// <param name="filePaths">Full paths of the dragged files, null when not files</param>
         /// <param name="text">The dragged text, null when not text</param>
         void OnExternalDragEntered(string[] filePaths, string text);
+        /// <summary>
+        /// The files that were being dragged from outside of the web view were dropped on it, with their full paths.
+        /// </summary>
+        void OnExternalFilesDropped(string[] filePaths);
         void OnResourceRequested(ResourceRequest request);
         void OnTitleChanged(string title);
         void OnAddressChanged(string url);

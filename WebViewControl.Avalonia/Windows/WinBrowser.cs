@@ -541,6 +541,19 @@ namespace WebViewControl.Native.Win {
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
             Guard(() => {
+                // the full paths of the files that were dropped on the page (see NativeBridge.js)
+                var files = e.AdditionalObjects;
+                if (files != null && files.Count > 0) {
+                    var paths = new List<string>();
+                    foreach (var file in files) {
+                        if (file is CoreWebView2File { Path: { Length: > 0 } path }) {
+                            paths.Add(path);
+                        }
+                    }
+                    owner.OnExternalFilesDropped(paths.ToArray());
+                    return;
+                }
+
                 var message = e.TryGetWebMessageAsString();
                 if (message != null) {
                     owner.OnScriptMessage(message);

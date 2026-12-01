@@ -65,6 +65,56 @@
     }, false);
 })();
 
+// Files dragged from the file system into the page (WebView2 only): the application has to know that files are being dragged when the drag enters (the
+// cef based web view told it, the drop targets of the application accept or refuse the drag by it) and where they are: a page only gets the names of
+// the files, and only when they are dropped. The native side is told how many files are dragged, and gets their full paths when they are dropped (before
+// the page handles the drop).
+(function () {
+    var webview = window.chrome && window.chrome.webview;
+    if (!webview || !webview.postMessageWithAdditionalObjects) {
+        return;
+    }
+
+    var isDraggingFiles = false;
+
+    function hasFiles(e) {
+        var types = e.dataTransfer && e.dataTransfer.types ? Array.prototype.slice.call(e.dataTransfer.types) : [];
+        return types.indexOf("Files") >= 0;
+    }
+
+    window.addEventListener("dragenter", function (e) {
+        if (isDraggingFiles || !hasFiles(e)) {
+            return;
+        }
+        isDraggingFiles = true;
+        var count = 0;
+        var items = e.dataTransfer.items;
+        for (var i = 0; items && i < items.length; i++) {
+            if (items[i].kind === "file") {
+                count++;
+            }
+        }
+        webview.postMessage(JSON.stringify({ t: "filedrag", count: Math.max(count, 1) }));
+    }, true);
+
+    window.addEventListener("dragleave", function (e) {
+        if (!e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight)) {
+            isDraggingFiles = false; // left the page
+        }
+    }, true);
+
+    window.addEventListener("dragend", function () { isDraggingFiles = false; }, true);
+
+    window.addEventListener("drop", function (e) {
+        var wasDraggingFiles = isDraggingFiles;
+        isDraggingFiles = false;
+        var files = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
+        if (wasDraggingFiles && files.length > 0) {
+            webview.postMessageWithAdditionalObjects(JSON.stringify({ t: "filedrop" }), files);
+        }
+    }, true);
+})();
+
 // TEMPORARY drag and drop tracing (needs WEBVIEW_NATIVE_TRACE=1); remove after the investigation.
 // Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
 (function () {

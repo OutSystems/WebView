@@ -282,6 +282,18 @@ namespace WebViewControl {
             }
         }
 
+        // the paths of the files dragged from outside, shared with who was told about the drag: they are only known when the files are dropped
+        private string[] draggedFilePaths;
+
+        void INativeBrowserOwner.OnExternalFilesDropped(string[] filePaths) {
+            var paths = draggedFilePaths;
+            draggedFilePaths = null;
+            if (paths == null) {
+                return;
+            }
+            Array.Copy(filePaths, paths, Math.Min(filePaths.Length, paths.Length));
+        }
+
         void INativeBrowserOwner.OnScriptMessage(string json) {
             if (isDisposing) {
                 return;
@@ -297,6 +309,12 @@ namespace WebViewControl {
                         break;
                     case "call":
                         HandleNativeCall(message.GetProperty("id").GetInt32(), message.GetProperty("obj").GetString(), message.GetProperty("method").GetString(), message.GetProperty("args").GetString());
+                        break;
+                    case "filedrag":
+                        // the paths are filled in when the files are dropped
+                        draggedFilePaths = new string[message.GetProperty("count").GetInt32()];
+                        Array.Fill(draggedFilePaths, string.Empty);
+                        ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
                         break;
                     case "bind":
                         HandleBindRequest(message.GetProperty("name").GetString());
