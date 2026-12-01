@@ -215,6 +215,10 @@ namespace WebViewControl.Native.Win {
             }
         }
 
+        // By default the SDK demands an installed WebView2 runtime at least as new as the SDK itself, which fails (and the whole
+        // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough.
+        private const string MinimumRuntimeVersion = "1.0.1150.38";
+
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(bool disableWebSecurity) {
             var settings = WebView.Settings;
 
@@ -233,7 +237,7 @@ namespace WebViewControl.Native.Win {
             var options = new CoreWebView2EnvironmentOptions(
                 additionalBrowserArguments: BuildBrowserArguments(settings, disableWebSecurity),
                 language: null,
-                targetCompatibleBrowserVersion: null,
+                targetCompatibleBrowserVersion: MinimumRuntimeVersion,
                 allowSingleSignOnUsingOSPrimaryAccount: false,
                 customSchemeRegistrations: registrations);
 
