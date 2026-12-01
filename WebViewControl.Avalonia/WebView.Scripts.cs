@@ -268,6 +268,20 @@ namespace WebViewControl {
 
         // ---- messages from the page ----------------------------------------------------------------------------------
 
+        void INativeBrowserOwner.OnExternalDragEntered(string[] filePaths, string text) {
+            if (isDisposing) {
+                return;
+            }
+
+            if (filePaths != null && filePaths.Length > 0) {
+                FilesDragging?.Invoke(filePaths);
+            }
+
+            if (!string.IsNullOrEmpty(text)) {
+                TextDragging?.Invoke(text);
+            }
+        }
+
         void INativeBrowserOwner.OnScriptMessage(string json) {
             if (isDisposing) {
                 return;

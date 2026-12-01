@@ -61,6 +61,15 @@ namespace WebViewControl.Native.Mac {
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, CGRect rect, long a, long b, byte c);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, long a, IntPtr b, IntPtr c, byte d);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ObjcSuper {
+            public IntPtr Receiver;
+            public IntPtr SuperClass;
+        }
+
+        [DllImport(LibObjc, EntryPoint = "objc_msgSendSuper")] public static extern long SendSuper(ref ObjcSuper super, IntPtr selector, IntPtr a);
+        [DllImport(LibObjc)] public static extern IntPtr class_getSuperclass(IntPtr cls);
+
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern byte SendBool(IntPtr receiver, IntPtr selector);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern byte SendBool(IntPtr receiver, IntPtr selector, IntPtr a);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern long SendLong(IntPtr receiver, IntPtr selector);

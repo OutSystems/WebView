@@ -142,7 +142,7 @@ namespace WebViewControl.Native.Mac {
                     Send(preferences, Sel("_setWebSecurityEnabled:"), (byte)0);
                 }
 
-                webView = Send(Send(Cls("WKWebView"), Sel("alloc")), Sel("initWithFrame:configuration:"), new CGRect(0, 0, width, height), configuration);
+                webView = MacWebViewClass.CreateInstance(this, new CGRect(0, 0, width, height), configuration);
             } finally {
                 Release(configuration); // the web view keeps its own copy
             }
@@ -516,6 +516,8 @@ namespace WebViewControl.Native.Mac {
             owner.OnScriptMessage(json);
         }
 
+        internal void OnExternalDragEntered(string[] filePaths, string text) => owner.OnExternalDragEntered(filePaths, text);
+
         internal bool OnNavigationRequested(string url, string method, bool isMainFrame, bool isBackForward) => owner.OnNavigating(url, method, isMainFrame, isBackForward);
 
         internal void OnNavigationCommitted() {
@@ -702,6 +704,7 @@ namespace WebViewControl.Native.Mac {
                     hostView = IntPtr.Zero;
                 }
                 Release(userContentController);
+                MacWebViewClass.Forget(webView);
                 Release(webView);
                 webView = IntPtr.Zero;
                 userContentController = IntPtr.Zero;

@@ -84,6 +84,12 @@ namespace WebViewControl.Native {
         /// Message posted by the page using the native bridge (see NativeBridge.js).
         /// </summary>
         void OnScriptMessage(string json);
+        /// <summary>
+        /// Something is being dragged from outside of the web view (files of the file manager, or text of another application) over it.
+        /// </summary>
+        /// <param name="filePaths">Full paths of the dragged files, null when not files</param>
+        /// <param name="text">The dragged text, null when not text</param>
+        void OnExternalDragEntered(string[] filePaths, string text);
         void OnResourceRequested(ResourceRequest request);
         void OnTitleChanged(string title);
         void OnAddressChanged(string url);

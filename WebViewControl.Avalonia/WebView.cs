@@ -59,7 +59,7 @@ namespace WebViewControl {
         internal event JavascriptContextReleasedEventHandler JavascriptContextReleased;
         internal event JavacriptDialogShowEventHandler JavacriptDialogShown;
 
-        // NOTE: dragging of files/text is not supported by the native web views yet, the events are kept for API compatibility
+        // raised when files (full paths) or text coming from outside of the web view are dragged over it
         internal event FilesDraggingEventHandler FilesDragging;
         internal event TextDraggingEventHandler TextDragging;
 
