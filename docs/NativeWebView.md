@@ -238,7 +238,7 @@ still attaches the inspector.
 | `AllowDeveloperTools`, `ShowDeveloperTools`, F12 | See [4.7](#47-developer-tools). `CloseDeveloperTools` calls `_inspector.close`. |
 | `ZoomPercentage` | `WKWebView.pageZoom` (1 = 100%). |
 | `Settings.UserAgent` | `customUserAgent`. |
-| `Settings.BackgroundColor` | `underPageBackgroundColor` (when not white). |
+| `Settings.BackgroundColor` | `underPageBackgroundColor` and, when not white, the view does not draw its own white background (`_setDrawsBackground:`), so no white flash shows before the first paint in a dark theme; the host view is painted with the color found around it (`SetHostBackgroundColor`). WebView2: `DefaultBackgroundColor`, and the host window is painted with the same color. The shared rule is `Native/NativeBackground.cs`. |
 | `Settings.EnableVideoAutoplay` | `mediaTypesRequiringUserActionForPlayback = none`. |
 | `Settings.PersistCache` / `CachePath` | `PersistCache`: default data store; otherwise one shared non-persistent store (so views with the same domain share local storage). `CachePath` is ignored. |
 | `ProxyAuthentication` | Answered in `didReceiveAuthenticationChallenge` (basic/digest/NTLM...), cached for the session; not repeated when it was already rejected (no loops). |

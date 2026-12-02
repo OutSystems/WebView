@@ -178,9 +178,20 @@ namespace WebViewControl.Native.Mac {
             }
 
             var color = settings.BackgroundColor;
-            if (color.ToArgb() != System.Drawing.Color.White.ToArgb() && RespondsTo(webView, "setUnderPageBackgroundColor:")) {
+            if (NativeBackground.IsCustom(color) && RespondsTo(webView, "setUnderPageBackgroundColor:")) {
                 var nsColor = Send(Cls("NSColor"), Sel("colorWithSRGBRed:green:blue:alpha:"), color.R / 255.0, color.G / 255.0, color.B / 255.0, 1.0);
                 Send(webView, Sel("setUnderPageBackgroundColor:"), nsColor);
+            }
+
+            // Until the page paints its first frame (a view that was just created, a document that is loading) WKWebView fills itself with white,
+            // which flashes in a dark theme. With a background color other than white the view does not draw its own background: what is behind
+            // it (the dark window that hosts it) shows instead. The page paints over it as soon as it has content.
+            if (NativeBackground.IsCustom(color)) {
+                if (RespondsTo(webView, "_setDrawsBackground:")) {
+                    Send(webView, Sel("_setDrawsBackground:"), (byte)0);
+                } else {
+                    NativeTrace.Write("the web view does not support _setDrawsBackground: it can flash white before the first paint");
+                }
             }
 
             ApplyInspectable(allowDeveloperTools);
@@ -298,9 +309,30 @@ namespace WebViewControl.Native.Mac {
             if (hostView == IntPtr.Zero) {
                 hostView = New("NSView");
             }
+            ApplyHostBackground();
             isHostAttached = true;
             UpdateWebViewParent();
             return (hostView, "NSView");
+        }
+
+        private System.Drawing.Color? hostBackground;
+
+        public void SetHostBackgroundColor(System.Drawing.Color color) {
+            hostBackground = color;
+            ApplyHostBackground();
+        }
+
+        /// <summary>
+        /// Paints the host view with the color found around it, which is what shows through a web view that does not draw its own background
+        /// (see <see cref="NativeBackground"/>) until the page has painted: the same as the background of the host window in WebView2.
+        /// </summary>
+        private void ApplyHostBackground() {
+            if (hostView == IntPtr.Zero || hostBackground is not { } color) {
+                return;
+            }
+            Send(hostView, Sel("setWantsLayer:"), (byte)1);
+            var nsColor = Send(Cls("NSColor"), Sel("colorWithSRGBRed:green:blue:alpha:"), color.R / 255.0, color.G / 255.0, color.B / 255.0, 1.0);
+            Send(Send(hostView, Sel("layer")), Sel("setBackgroundColor:"), Send(nsColor, Sel("CGColor")));
         }
 
         private bool HostHasSize => hostWidth >= 1 && hostHeight >= 1;
