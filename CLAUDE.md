@@ -21,9 +21,12 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
 ```
 
 - The WebView2 backend is always compiled, whatever the OS of the build (`-p:EnableWebView2=false` builds without it).
-- The live-browser suites (`CommonTests`, `JavascriptEvaluation`, `LoadTests`, `RequestInterception`, `ResourcesLoading`, `IsolatedJavascriptEvaluation`...) start Avalonia
-  with `UsePlatformDetect` and are meant for Windows (`win-x64;win-arm64`). On macOS the test host crashes at setup, so only the tests that need no browser can run there
-  (the filter above). Windows, WPF and x64 Mac code has only been compiled, never run: say so instead of claiming it works.
+- The live-browser suites (`CommonTests`, `JavascriptEvaluation`, `LoadTests`, `RequestInterception`, `ResourcesLoading`, `IsolatedJavascriptEvaluation`...) need Avalonia with a real window.
+  - **macOS:** Avalonia has to run in the main thread of the process, which the test host of `dotnet test` does not give (there these tests are skipped, with a message). Run them with
+    `dotnet run --project tests/Tests.WebView` (NUnitLite arguments go after `--`, for example `-- --where "class == Tests.WebView.LoadTests"`): `Program.cs` starts Avalonia in the
+    main thread and runs the tests in another one. The whole suite takes a few seconds.
+  - **Windows:** `dotnet test` (the tests start Avalonia in their own thread; `win-x64;win-arm64`). Windows, WPF and x64 Mac code has only been compiled, never run: say so instead of claiming it works.
+  - A view that cannot be created fails the test with the reason after 40 seconds (`WebViewTestBase`), not with the 60 second timeout of the run.
 - `tests/TabSwitchRepro` is a manual end to end repro (not an NUnit test): it opens a second tab and switches tabs, and prints the sizes the pages were laid out with and the native trace.
   `WEBVIEW_NATIVE_TRACE=1 dotnet run --project tests/TabSwitchRepro` (a page that logs more than one size was resized by the host).
 - No CI configuration is in the repository.

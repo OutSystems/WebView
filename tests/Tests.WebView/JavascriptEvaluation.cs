@@ -71,8 +71,9 @@ namespace Tests.WebView {
                 Assert.AreEqual("Error: ups", exception.Message);
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
-                StringAssert.StartsWith("   at bar in about", stack.ElementAt(0));
-                StringAssert.StartsWith("   at foo in about", stack.ElementAt(1));
+                // the html is served from the local scheme of the web view (the cef based one reported about:blank)
+                StringAssert.StartsWith("   at bar in ", stack.ElementAt(0));
+                StringAssert.StartsWith("   at foo in ", stack.ElementAt(1));
             });
         }
 
@@ -161,8 +162,10 @@ namespace Tests.WebView {
 
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
-                    StringAssert.StartsWith("   at foo in about:blank:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.StartsWith("   at <anonymous> in about:blank:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    // the html is served from the local scheme of the web view (the cef based one reported about:blank)
+                    StringAssert.StartsWith("   at foo in ", stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    StringAssert.Contains(":line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    StringAssert.StartsWith("   at <anonymous> in ", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);

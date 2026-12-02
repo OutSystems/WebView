@@ -602,6 +602,7 @@ namespace WebViewControl {
         }
 
         protected Task<T> EvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) {
+            ThrowIfNotMainFrame(frameName); // like the other entry points: thrown here, not inside the returned task
             return EvaluateScriptInternal<T>(MakeScript(functionName, true, args, true), functionName, frameName, timeout: null);
         }
 

@@ -29,6 +29,7 @@
         <PackageVersion Include="Dotnet.Bundle" Version="0.9.13" />
 
         <PackageVersion Include="nunit" Version="3.13.0" />
+        <PackageVersion Include="NUnitLite" Version="3.13.0" />
         <PackageVersion Include="NUnit3TestAdapter" Version="3.17.0" />
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="16.8.3" />
     </ItemGroup>
