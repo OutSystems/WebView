@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using WebViewControl.Native;
 
@@ -176,7 +177,12 @@ namespace WebViewControl {
             }
         }
 
+        // identifies the document that is loaded: the ids of the calls restart in every document, so a result that is delivered
+        // after a navigation must not reach a call of the new document
+        private int documentGeneration;
+
         private void HandleNativeCall(int callId, string objectName, string methodName, string argumentsJson) {
+            var generation = Volatile.Read(ref documentGeneration);
             NativeObject nativeObject;
             lock (nativeObjects) {
                 nativeObjects.TryGetValue(objectName ?? "", out nativeObject);
@@ -216,6 +222,10 @@ namespace WebViewControl {
             if (result is Task task) {
                 task.ContinueWith(t => RunInUI(() => {
                     tracking.Dispose();
+                    if (generation != documentGeneration) {
+                        NativeTrace.Write($"call {callId} dropped: its document is gone");
+                        return;
+                    }
                     CompleteNativeCall(callId, t);
                 }), TaskScheduler.Default);
             } else {
@@ -282,6 +292,8 @@ namespace WebViewControl {
             }
         }
 
+        private const int MaxDraggedFiles = 10000;
+
         // the paths of the files dragged from outside, shared with who was told about the drag: they are only known when the files are dropped
         private string[] draggedFilePaths;
 
@@ -312,9 +324,12 @@ namespace WebViewControl {
                         break;
                     case "filedrag":
                         // the paths are filled in when the files are dropped
-                        draggedFilePaths = new string[message.GetProperty("count").GetInt32()];
-                        Array.Fill(draggedFilePaths, string.Empty);
-                        ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
+                        // (the count is decided by the page: ignore what is not plausible)
+                        if (message.TryGetProperty("count", out var countElement) && countElement.TryGetInt32(out var count) && count > 0) {
+                            draggedFilePaths = new string[Math.Min(count, MaxDraggedFiles)];
+                            Array.Fill(draggedFilePaths, string.Empty);
+                            ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
+                        }
                         break;
                     case "bind":
                         HandleBindRequest(message.GetProperty("name").GetString());
@@ -378,6 +393,7 @@ namespace WebViewControl {
             }
 
             contextReady = true;
+            Interlocked.Increment(ref documentGeneration);
 
             ApplyDocumentSettings();
 
@@ -400,6 +416,7 @@ namespace WebViewControl {
             }
 
             contextReady = false;
+            Interlocked.Increment(ref documentGeneration);
             pendingBinds.Clear();
 
             // the scripts that were running on the previous document will not complete
@@ -418,6 +435,7 @@ namespace WebViewControl {
 
                 browser.RunScript($"window.__rv.setKeyboardDisabled({Flag(isKeyboardInputDisabled)});" +
                                   $"window.__rv.setContextMenuDisabled({Flag(disableBuiltinContextMenus)});" +
+                                  $"window.__rv.setFileDialogsDisabled({Flag(disableFileDialogs)});" +
                                   $"window.__rv.setDeveloperKeysEnabled({Flag(AllowDeveloperTools)});" +
                                   $"window.__rv.setTrace({Flag(NativeTrace.Enabled)});");
             });
@@ -507,9 +525,7 @@ namespace WebViewControl {
             "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
         private async Task<T> EvaluateScriptInternal<T>(string script, string functionName, string frameName, TimeSpan? timeout) {
-            if (!this.IsMainFrame(frameName)) {
-                return default;
-            }
+            ThrowIfNotMainFrame(frameName);
 
             var scriptTask = QueueScript(script, functionName, awaitResult: true);
             if (scriptTask == null) {
@@ -538,9 +554,8 @@ namespace WebViewControl {
         }
 
         public void ExecuteScript(string script, string frameName = MainFrameName) {
-            if (this.IsMainFrame(frameName)) {
-                QueueScript(script, null, awaitResult: false);
-            }
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(script, null, awaitResult: false);
         }
 
         public void ExecuteScriptFunction(string functionName, params string[] args) {
@@ -548,9 +563,8 @@ namespace WebViewControl {
         }
 
         public void ExecuteScriptFunctionInFrame(string functionName, string frameName, params string[] args) {
-            if (this.IsMainFrame(frameName)) {
-                QueueScript(MakeScript(functionName, false, args, false), functionName, awaitResult: false);
-            }
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(MakeScript(functionName, false, args, false), functionName, awaitResult: false);
         }
 
         public Task<T> EvaluateScriptFunction<T>(string functionName, params string[] args) {
@@ -566,9 +580,8 @@ namespace WebViewControl {
         }
 
         protected void ExecuteScriptFunctionWithSerializedParamsInFrame(string functionName, string frameName, params object[] args) {
-            if (this.IsMainFrame(frameName)) {
-                QueueScript(MakeScript(functionName, true, args, false), functionName, awaitResult: false);
-            }
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(MakeScript(functionName, true, args, false), functionName, awaitResult: false);
         }
 
         protected Task<T> EvaluateScriptFunctionWithSerializedParams<T>(string functionName, params object[] args) {
@@ -577,6 +590,13 @@ namespace WebViewControl {
 
         protected Task<T> EvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) {
             return EvaluateScriptInternal<T>(MakeScript(functionName, true, args, true), functionName, frameName, timeout: null);
+        }
+
+        // scripts run in the main frame only: a call aimed at a frame would otherwise do nothing, or return the default value, without telling
+        private void ThrowIfNotMainFrame(string frameName) {
+            if (!this.IsMainFrame(frameName)) {
+                throw new NotSupportedException("Executing scripts in frames other than the main frame is not supported by the native web view");
+            }
         }
 
         private static string MakeScript(string functionName, bool serializeParams, object[] args, bool emitReturn) {

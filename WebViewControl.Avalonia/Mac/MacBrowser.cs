@@ -124,8 +124,9 @@ namespace WebViewControl.Native.Mac {
                 userContentController = Retain(Send(configuration, Sel("userContentController")));
                 Send(userContentController, Sel("addScriptMessageHandler:name:"), bridge, NSString(BridgeHandlerName));
 
-                // WKUserScriptInjectionTimeAtDocumentStart = 0, main frame only (every frame while tracing: TEMPORARY, for the drag and drop tracing in NativeBridge.js)
-                var userScript = Send(Send(Cls("WKUserScript"), Sel("alloc")), Sel("initWithSource:injectionTime:forMainFrameOnly:"), NSString(NativeBridgeScript.Source), 0L, NativeTrace.Enabled ? (byte)0 : (byte)1);
+                // WKUserScriptInjectionTimeAtDocumentStart = 0, in every frame like in WebView2: the drag and drop fixes of NativeBridge.js are
+                // needed in the frames of the page (the bridge itself only runs in the top frame, and the messages of the other frames are ignored)
+                var userScript = Send(Send(Cls("WKUserScript"), Sel("alloc")), Sel("initWithSource:injectionTime:forMainFrameOnly:"), NSString(NativeBridgeScript.Source), 0L, (byte)0);
                 Send(userContentController, Sel("addUserScript:"), userScript);
                 Release(userScript);
 
@@ -497,7 +498,7 @@ namespace WebViewControl.Native.Mac {
         /// </summary>
         internal FileAcceptFilter LastFileAcceptFilter { get; private set; } = FileAcceptFilter.Parse(null);
 
-        internal void OnScriptMessage(string json) {
+        internal void OnScriptMessage(string json, bool isMainFrame) {
             if (json == null) {
                 return;
             }
@@ -513,8 +514,16 @@ namespace WebViewControl.Native.Mac {
                 }
                 return;
             }
+            // only the top frame is bridged (NativeBridge.js enforces it on the page side, which a frame can skip): the messages
+            // of any other frame must not reach the registered objects
+            if (!isMainFrame) {
+                NativeTrace.Write("ignored a message from a frame that is not the main frame");
+                return;
+            }
             owner.OnScriptMessage(json);
         }
+
+        internal bool FileDialogsDisabled => owner.FileDialogsDisabled;
 
         internal void OnExternalDragEntered(string[] filePaths, string text) => owner.OnExternalDragEntered(filePaths, text);
 

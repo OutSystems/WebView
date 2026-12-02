@@ -96,6 +96,13 @@ namespace WebViewControl.Native.Mac {
 
         public static bool RespondsTo(IntPtr obj, string selector) => obj != IntPtr.Zero && SendBool(obj, Sel("respondsToSelector:"), Sel(selector)) != 0;
 
+        /// <summary>
+        /// Whether the object is an instance of the class (or of a subclass). Use it before sending a selector that only some classes
+        /// understand to an object that comes from outside (an unrecognized selector raises an Objective-C exception that the
+        /// managed code cannot catch).
+        /// </summary>
+        public static bool IsKindOf(IntPtr obj, string className) => obj != IntPtr.Zero && SendBool(obj, Sel("isKindOfClass:"), Cls(className)) != 0;
+
         public static IntPtr Retain(IntPtr obj) => obj == IntPtr.Zero ? obj : Send(obj, Sel("retain"));
 
         public static void Release(IntPtr obj) {

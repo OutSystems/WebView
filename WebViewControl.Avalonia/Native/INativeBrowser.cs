@@ -103,6 +103,10 @@ namespace WebViewControl.Native {
         /// <returns>True when the dialog was handled by the owner (it must call <paramref name="complete"/> later), false to use the default behavior</returns>
         bool OnJavascriptDialog(JavascriptDialogKind kind, string message, string defaultValue, Action<bool, string> complete);
         /// <summary>
+        /// When true, the file chooser of the page (a click on an input of type file) must not be shown.
+        /// </summary>
+        bool FileDialogsDisabled { get; }
+        /// <summary>
         /// The native web view was created (and <see cref="INativeBrowser.IsCreated"/> is now true).
         /// </summary>
         void OnBrowserInitialized();

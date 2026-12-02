@@ -230,7 +230,17 @@ namespace WebViewControl {
             }
         }
 
-        public bool DisableFileDialogs { get; set; }
+        private bool disableFileDialogs;
+
+        public bool DisableFileDialogs {
+            get => disableFileDialogs;
+            set {
+                disableFileDialogs = value;
+                ApplyDocumentSettings();
+            }
+        }
+
+        bool INativeBrowserOwner.FileDialogsDisabled => disableFileDialogs;
 
         public bool IsBrowserInitialized => browser.IsCreated;
 
@@ -385,8 +395,13 @@ namespace WebViewControl {
             var unhandledAsyncException = UnhandledAsyncException;
             if (unhandledAsyncException != null) {
                 var eventArgs = new UnhandledAsyncExceptionEventArgs(e, frameName);
-                unhandledAsyncException(eventArgs);
-                handled = eventArgs.Handled;
+                try {
+                    unhandledAsyncException(eventArgs);
+                    handled = eventArgs.Handled;
+                } catch (Exception subscriberException) {
+                    // the callers rely on this not throwing (a request that is waiting for an answer, for instance)
+                    NativeTrace.Write("the UnhandledAsyncException handler threw: " + subscriberException);
+                }
             }
 
             if (!handled) {
@@ -395,8 +410,17 @@ namespace WebViewControl {
         }
 
         private void ForwardException(ExceptionDispatchInfo exceptionInfo) {
-            // same as the cef based web view: unhandled async exceptions that no one handled are not propagated
             NativeTrace.Write("unhandled async exception: " + exceptionInfo.SourceException);
+#if WPF
+            // like the cef based WPF web view: the exceptions that no one handled are thrown in the dispatcher, so that they reach the
+            // unhandled exception handling of the application (it must not be an invoke, which would not forward the exception to it)
+            UIThread.Post(() => {
+                if (!isDisposing) {
+                    exceptionInfo.Throw();
+                }
+            });
+#endif
+            // the Avalonia web view does not propagate them (it never did)
         }
 
         protected virtual string GetRequestUrl(string url, ResourceType resourceType) => url;

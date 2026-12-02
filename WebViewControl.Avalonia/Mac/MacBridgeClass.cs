@@ -96,7 +96,21 @@ namespace WebViewControl.Native.Mac {
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
         private static void DidReceiveScriptMessage(IntPtr self, IntPtr selector, IntPtr userContentController, IntPtr message) {
             var browser = Owner(self);
-            browser?.Guard(() => browser.OnScriptMessage(FromNSString(Send(message, Sel("body")))));
+            if (browser == null) {
+                return;
+            }
+
+            // the page decides what the body is (a number, an array, null...): only a string can be read as one, and sending
+            // UTF8String to anything else raises an Objective-C exception that Guard cannot catch and that ends the process
+            var body = Send(message, Sel("body"));
+            if (!IsKindOf(body, "NSString")) {
+                return;
+            }
+
+            // the frame that posted the message (WebKit delivers the messages of every frame to this handler)
+            var frameInfo = Send(message, Sel("frameInfo"));
+            var isMainFrame = frameInfo == IntPtr.Zero || SendBool(frameInfo, Sel("isMainFrame")) != 0;
+            browser.Guard(() => browser.OnScriptMessage(FromNSString(body), isMainFrame));
         }
 
         // ---- WKNavigationDelegate -------------------------------------------------------------------------------------
@@ -196,7 +210,8 @@ namespace WebViewControl.Native.Mac {
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
         private static void RunOpenPanel(IntPtr self, IntPtr selector, IntPtr webView, IntPtr parameters, IntPtr frame, IntPtr completionHandler) {
             var browser = Owner(self);
-            if (browser == null) {
+            if (browser == null || browser.FileDialogsDisabled) {
+                // nil: nothing was chosen
                 Block.Call(completionHandler, IntPtr.Zero);
                 return;
             }

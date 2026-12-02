@@ -556,9 +556,45 @@ namespace WebViewControl.Native.Win {
 
                 var message = e.TryGetWebMessageAsString();
                 if (message != null) {
+                    // only the top document is bridged (NativeBridge.js enforces it on the page side, which a frame can skip), except
+                    // for the drag of files that is tracked in every frame
+                    if (!IsFromMainDocument(e.Source) && !IsFileDragMessage(message)) {
+                        NativeTrace.Write("ignored a message from a frame of another origin: " + e.Source);
+                        return;
+                    }
                     owner.OnScriptMessage(message);
                 }
             });
+        }
+
+        /// <summary>
+        /// Whether a message was posted by a document of the origin of the top document (the frames of another origin cannot be trusted
+        /// to call the objects registered by the application).
+        /// </summary>
+        private bool IsFromMainDocument(string source) {
+            var mainSource = core?.Source;
+            if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(mainSource)) {
+                return string.Equals(source, mainSource, StringComparison.Ordinal);
+            }
+            if (Uri.TryCreate(source, UriKind.Absolute, out var from) && Uri.TryCreate(mainSource, UriKind.Absolute, out var main)) {
+                return string.Equals(from.Scheme, main.Scheme, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(from.Host, main.Host, StringComparison.OrdinalIgnoreCase)
+                    && from.Port == main.Port;
+            }
+            return string.Equals(source, mainSource, StringComparison.Ordinal);
+        }
+
+        private static bool IsFileDragMessage(string message) {
+            try {
+                using (var document = System.Text.Json.JsonDocument.Parse(message)) {
+                    return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                        && document.RootElement.TryGetProperty("t", out var type)
+                        && type.ValueKind == System.Text.Json.JsonValueKind.String
+                        && type.GetString() == "filedrag";
+                }
+            } catch (System.Text.Json.JsonException) {
+                return false;
+            }
         }
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
@@ -627,22 +663,33 @@ namespace WebViewControl.Native.Win {
 
         private void OnScriptDialogOpening(object sender, CoreWebView2ScriptDialogOpeningEventArgs e) {
             var deferral = e.GetDeferral();
-            Guard(() => {
-                var kind = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? JavascriptDialogKind.Prompt :
-                           e.Kind == CoreWebView2ScriptDialogKind.Confirm ? JavascriptDialogKind.Confirm : JavascriptDialogKind.Alert;
 
-                var handled = owner.OnJavascriptDialog(kind, e.Message, e.DefaultText, (accepted, text) => {
+            // the page is blocked until the deferral completes: it must complete once, whatever the handler of the owner does
+            var completed = 0;
+            void Finish(bool accepted, string text) {
+                if (Interlocked.Exchange(ref completed, 1) != 0) {
+                    return;
+                }
+                try {
                     if (accepted) {
                         e.ResultText = text ?? string.Empty;
                         e.Accept();
                     }
+                } finally {
                     deferral.Complete();
-                });
+                }
+            }
+
+            Guard(() => {
+                var kind = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? JavascriptDialogKind.Prompt :
+                           e.Kind == CoreWebView2ScriptDialogKind.Confirm ? JavascriptDialogKind.Confirm : JavascriptDialogKind.Alert;
+
+                var handled = owner.OnJavascriptDialog(kind, e.Message, e.DefaultText, Finish);
 
                 if (!handled) {
-                    deferral.Complete(); // dismissed
+                    Finish(false, null); // dismissed
                 }
-            });
+            }, () => Finish(false, null)); // the handler of the owner failed: dismiss it
         }
 
         private void OnBasicAuthenticationRequested(object sender, CoreWebView2BasicAuthenticationRequestedEventArgs e) {

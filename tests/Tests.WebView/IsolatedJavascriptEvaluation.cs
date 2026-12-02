@@ -194,5 +194,17 @@ namespace Tests.WebView {
                 Assert.AreEqual(2, y);
             });
         }
+
+        [Test(Description = "Scripts aimed at a frame other than the main frame fail instead of silently doing nothing")]
+        public async Task ScriptsInNamedFramesAreNotSupported() {
+            await Run(async () => {
+                await Load("<html><body><iframe name='test' srcdoc='<html><body></body></html>'></iframe></body></html>");
+
+                await Assertions.AssertThrows<NotSupportedException>(async () => await TargetView.EvaluateScript<int>("return 1", "test"));
+                await Assertions.AssertThrows<NotSupportedException>(async () => await TargetView.EvaluateScriptFunctionInFrame<int>("Math.abs", "test", "1"));
+                Assert.Throws<NotSupportedException>(() => TargetView.ExecuteScript("1", "test"));
+                Assert.Throws<NotSupportedException>(() => TargetView.ExecuteScriptFunctionInFrame("Math.abs", "test", "1"));
+            });
+        }
     }
 }

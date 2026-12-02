@@ -15,7 +15,9 @@ namespace WebViewControl.Native {
                     throw new InvalidOperationException("Native bridge script resource not found");
                 }
                 using (var reader = new StreamReader(stream)) {
-                    return reader.ReadToEnd();
+                    // the script runs in every frame, and only the top frame is told about the trace setting by the bridge: let the
+                    // diagnostics of the frames know it from the start
+                    return (NativeTrace.Enabled ? "window.__rvTrace = true;" + Environment.NewLine : string.Empty) + reader.ReadToEnd();
                 }
             }
         });

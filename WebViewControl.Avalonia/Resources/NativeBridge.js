@@ -119,7 +119,11 @@
 // Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
 (function () {
     function log(text) {
-        // visible in the web inspector console of the frame, and in the native trace (stderr) when WEBVIEW_NATIVE_TRACE=1
+        // only while tracing (WEBVIEW_NATIVE_TRACE=1): it logs the keys and the data that are dropped on the page
+        if (!window.__rvTrace) {
+            return;
+        }
+        // visible in the web inspector console of the frame, and in the native trace (stderr)
         console.log(text);
         try {
             var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.rvBridge;
@@ -251,6 +255,7 @@
     var traceEnabled = false;
     var keyboardDisabled = false;
     var contextMenuDisabled = false;
+    var fileDialogsDisabled = false;
     var developerKeysEnabled = false;
 
     function postRaw(text) {
@@ -397,6 +402,10 @@
             contextMenuDisabled = !!disabled;
         },
 
+        setFileDialogsDisabled: function (disabled) {
+            fileDialogsDisabled = !!disabled;
+        },
+
         setTrace: function (enabled) {
             traceEnabled = !!enabled;
         },
@@ -474,6 +483,15 @@
     window.addEventListener("contextmenu", function (e) {
         if (contextMenuDisabled) {
             e.preventDefault();
+        }
+    }, true);
+
+    // WebView2 has no event for the file chooser: the click that opens it is cancelled instead (a label forwards its click to the input)
+    window.addEventListener("click", function (e) {
+        var target = e.target;
+        if (fileDialogsDisabled && target && target.tagName === "INPUT" && target.type === "file") {
+            e.preventDefault();
+            e.stopImmediatePropagation();
         }
     }, true);
 

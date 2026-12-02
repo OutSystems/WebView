@@ -36,8 +36,10 @@ namespace WebViewControl {
                     }
                 } catch (Exception e) {
                     ForwardUnhandledAsyncException(e);
+                } finally {
+                    // the request is waiting for the answer, whatever happened
+                    request.Complete(response);
                 }
-                request.Complete(response);
             });
         }
 
