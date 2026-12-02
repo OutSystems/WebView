@@ -199,6 +199,17 @@ namespace WebViewControl {
             }
 
             var tracking = NativeWatchdog.Track($"call from page {objectName}.{methodName}");
+            var trackingHandedOver = false; // an asynchronous call keeps being tracked until it completes
+            try {
+                HandleNativeCallTracked(callId, objectName, methodName, argumentsJson, nativeObject, method, generation, tracking, () => trackingHandedOver = true);
+            } finally {
+                if (!trackingHandedOver) {
+                    tracking.Dispose();
+                }
+            }
+        }
+
+        private void HandleNativeCallTracked(int callId, string objectName, string methodName, string argumentsJson, NativeObject nativeObject, NativeMethod method, int generation, IDisposable tracking, Action handOverTracking) {
             NativeTrace.Write($"call {callId} from page: {objectName}.{methodName}");
             object result;
             try {
@@ -213,13 +224,13 @@ namespace WebViewControl {
                     }
                 });
             } catch (Exception e) {
-                tracking.Dispose();
                 NativeTrace.Write($"call {callId} {objectName}.{methodName} failed: {e}");
                 RejectNativeCall(callId, e.Message);
                 return;
             }
 
             if (result is Task task) {
+                handOverTracking();
                 task.ContinueWith(t => RunInUI(() => {
                     tracking.Dispose();
                     if (generation != documentGeneration) {
@@ -229,7 +240,6 @@ namespace WebViewControl {
                     CompleteNativeCall(callId, t);
                 }), TaskScheduler.Default);
             } else {
-                tracking.Dispose();
                 ResolveNativeCall(callId, result);
             }
         }
@@ -292,8 +302,6 @@ namespace WebViewControl {
             }
         }
 
-        private const int MaxDraggedFiles = 10000;
-
         // the paths of the files dragged from outside, shared with who was told about the drag: they are only known when the files are dropped
         private string[] draggedFilePaths;
 
@@ -325,8 +333,8 @@ namespace WebViewControl {
                     case "filedrag":
                         // the paths are filled in when the files are dropped
                         // (the count is decided by the page: ignore what is not plausible)
-                        if (message.TryGetProperty("count", out var countElement) && countElement.TryGetInt32(out var count) && count > 0) {
-                            draggedFilePaths = new string[Math.Min(count, MaxDraggedFiles)];
+                        if (BridgeMessageFilter.TryGetDraggedFileCount(message, out var count)) {
+                            draggedFilePaths = new string[count];
                             Array.Fill(draggedFilePaths, string.Empty);
                             ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
                         }
@@ -355,7 +363,8 @@ namespace WebViewControl {
         private void HandleScriptResult(JsonElement message) {
             var id = message.GetProperty("id").GetInt32();
             var success = message.GetProperty("ok").GetBoolean();
-            var value = message.GetProperty("v");
+            // (a malformed message must not leave the evaluation waiting: "v" can be missing)
+            message.TryGetProperty("v", out var value);
 
             if (id == 0) {
                 // a script that was executed without waiting for the result has failed
@@ -373,15 +382,19 @@ namespace WebViewControl {
             }
 
             if (success) {
-                task.Completion.TrySetResult(value.GetString());
+                task.Completion.TrySetResult(value.ValueKind == JsonValueKind.String ? value.GetString() : null);
             } else {
                 task.Completion.TrySetException(CreateScriptException(value, message));
             }
         }
 
         private static Exception CreateScriptException(JsonElement error, JsonElement message) {
-            var functionName = message.TryGetProperty("fn", out var fn) ? fn.GetString() : null;
-            return CreateJavascriptException(error.GetProperty("name").GetString(), error.GetProperty("message").GetString(), error.GetProperty("stack").GetString(), functionName);
+            var functionName = message.TryGetProperty("fn", out var fn) && fn.ValueKind == JsonValueKind.String ? fn.GetString() : null;
+            if (error.ValueKind != JsonValueKind.Object) {
+                return CreateJavascriptException("Error", "The script failed", string.Empty, functionName);
+            }
+            string Text(string name) => error.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : string.Empty;
+            return CreateJavascriptException(Text("name"), Text("message"), Text("stack"), functionName);
         }
 
         // ---- javascript context lifecycle ----------------------------------------------------------------------------

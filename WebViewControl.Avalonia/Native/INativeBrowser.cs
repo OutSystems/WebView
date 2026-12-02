@@ -22,7 +22,7 @@ namespace WebViewControl.Native {
 
         /// <summary>
         /// Reads the whole content, always from its start: applications can serve the same (seekable) stream instance to several requests
-        /// (e.g. cached images), and the cef based web view always read the streams from the beginning.
+        /// (e.g. cached images), so a stream is always read from the beginning.
         /// Concurrent requests that share a stream are serialized.
         /// </summary>
         public byte[] ReadContent() {
@@ -61,7 +61,8 @@ namespace WebViewControl.Native {
         public NameValueCollection Headers { get; protected set; }
 
         /// <summary>
-        /// What the page is loading (a script, a stylesheet...), when the native web view says it. The cef based web view always did.
+        /// What the page is loading (a script, a stylesheet...), when the native web view says it: WebView2 always does, on macOS it is
+        /// taken from the fetch metadata of the request when WebKit sends it. Otherwise it is <see cref="ResourceType.Unknown"/>.
         /// </summary>
         public ResourceType ResourceType { get; protected set; }
 
@@ -69,6 +70,16 @@ namespace WebViewControl.Native {
         /// Completes the request. A null response completes the request with a 404.
         /// </summary>
         public abstract void Complete(ResourceResponse response);
+    }
+
+    /// <summary>
+    /// Why the process of a native web view ended.
+    /// </summary>
+    internal enum ProcessTerminationReason {
+        Crashed,
+        /// <summary>Terminated from outside (the user or the system ended the process)</summary>
+        Killed,
+        OutOfMemory
     }
 
     /// <summary>
@@ -87,8 +98,9 @@ namespace WebViewControl.Native {
         /// <summary>
         /// Something is being dragged from outside of the web view (files of the file manager, or text of another application) over it.
         /// </summary>
-        /// <param name="filePaths">Full paths of the dragged files, null when not files</param>
-        /// <param name="text">The dragged text, null when not text</param>
+        /// <param name="filePaths">Full paths of the dragged files, null when not files. On Windows (WebView2) the paths are not known until the
+        /// files are dropped: the entries are empty here, and are filled in when <see cref="OnExternalFilesDropped"/> is called</param>
+        /// <param name="text">The dragged text, null when not text (it is only reported on macOS)</param>
         void OnExternalDragEntered(string[] filePaths, string text);
         /// <summary>
         /// The files that were being dragged from outside of the web view were dropped on it, with their full paths.
@@ -97,7 +109,8 @@ namespace WebViewControl.Native {
         void OnResourceRequested(ResourceRequest request);
         void OnTitleChanged(string title);
         void OnAddressChanged(string url);
-        void OnProcessTerminated();
+        /// <param name="reason">Why the process ended, as far as the native web view knows it</param>
+        void OnProcessTerminated(ProcessTerminationReason reason);
         /// <returns>True when the popup request was handled</returns>
         bool OnPopupRequested(string url);
         /// <returns>True when the dialog was handled by the owner (it must call <paramref name="complete"/> later), false to use the default behavior</returns>
@@ -120,6 +133,10 @@ namespace WebViewControl.Native {
 
         /// <returns>True to load the page even though the server certificate is not trusted</returns>
         bool OnCertificateError(string host);
+        /// <summary>
+        /// Whether the certificate errors are ignored by this view (read when the native web view is created).
+        /// </summary>
+        bool IgnoreCertificateErrors { get; }
     }
 
     /// <summary>

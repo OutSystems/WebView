@@ -18,7 +18,8 @@ namespace WebViewControl {
         private readonly List<KeyValuePair<string, string>> commandLineSwitches = new();
 
         /// <summary>
-        /// Use this method to pass flags to the browser. List of available flags: https://peter.sh/experiments/chromium-command-line-switches/
+        /// Use this method to pass flags to the browser. Only applied on Windows, where they are passed to the WebView2 browser process
+        /// (the Chromium command line switches: https://peter.sh/experiments/chromium-command-line-switches/). Ignored on macOS.
         /// </summary>
         public void AddCommandLineSwitch(string key, string value) {
             EnsureNotLoaded(nameof(AddCommandLineSwitch));
@@ -40,6 +41,11 @@ namespace WebViewControl {
             }
         }
 
+        /// <summary>
+        /// The folder of the browser data, only used on Windows (the user data folder of WebView2, which is deleted when the application
+        /// exits unless <see cref="PersistCache"/> is set: then the data is kept in the local application data folder instead and
+        /// this setting is not used). Ignored on macOS, where the system decides where the data is stored.
+        /// </summary>
         public string CachePath {
             get => cachePath;
             set {
@@ -56,6 +62,9 @@ namespace WebViewControl {
             }
         }
 
+        /// <summary>
+        /// Not used by the native web views (kept for compatibility with the CefGlue based control).
+        /// </summary>
         public bool EnableErrorLogOnly {
             get => enableErrorLogOnly;
             set {
@@ -72,6 +81,9 @@ namespace WebViewControl {
             }
         }
 
+        /// <summary>
+        /// Not used by the native web views (kept for compatibility with the CefGlue based control). See WEBVIEW_NATIVE_TRACE for diagnostics.
+        /// </summary>
         public string LogFile {
             get => logFile;
             set {
@@ -81,9 +93,7 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Set to true to enable off-screen rendering support.
-        /// Do not enable this setting if the application does not use off-screen rendering
-        /// as it may reduce rendering performance and cause some issues.
+        /// Not used by the native web views (kept for compatibility with the CefGlue based control, which could render off-screen).
         /// </summary>
         public bool OsrEnabled {
             get => osrEnabled;

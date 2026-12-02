@@ -55,11 +55,18 @@ Things that behave differently or are not available (yet):
 * Request headers cannot be changed (`SetHeader*` only changes the copy seen by handlers).
 * `ProxyAuthentication` is provided to the http authentication challenges (as the cef based control did) and cached for the session, so it is shared by
   all the views. Verified with server authentication; authenticating *proxies* use the same path but were not verified. `IgnoreCertificateErrors` accepts untrusted server certificates.
-* **Drag of files/text** (`FilesDragging`, `TextDragging`) and **downloads** events are not raised.
+* **Drag of files/text** (`FilesDragging`, `TextDragging`, internal events): on macOS the full paths and the text are reported when the drag enters. On
+  Windows only the files are reported (a page cannot read their paths before the drop): the paths are empty when the drag enters and are filled in when
+  the files are dropped. Only the frames of the application (its own schemes) or with the origin of the top document can report drags and drops.
+  The **downloads** events are never raised (they are marked obsolete).
+* **Scripts in frames**: scripts only run in the main frame. `EvaluateScript*`, `ExecuteScript*` and the `...InFrame` methods throw `NotSupportedException`
+  for any other frame name (the cef based control could run them in a named frame); `LoadUrl` in a frame throws too.
+* **Resource types**: `ResourceRequest.ResourceType` is always set on Windows; on macOS it is taken from the fetch metadata of the request when WebKit sends it,
+  and is `Unknown` otherwise.
 * JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
 * Keyboard events go directly to the native view (they do not pass through Avalonia). `ReactView` discards them inside the page while disabled.
-* `GlobalSettings`: `OsrEnabled` and the command line switches are accepted but ignored. `CachePath` is ignored (WKWebView controls its storage location);
-  with `PersistCache = false` a non persistent store shared by all the views is used.
+* `GlobalSettings`: `OsrEnabled`, `LogFile`, `EnableErrorLogOnly` and the command line switches are accepted but ignored. `CachePath` is ignored (WKWebView controls
+  its storage location); with `PersistCache = false` a non persistent store shared by all the views is used.
 * `Settings.UserAgent`, `BackgroundColor` and `EnableVideoAutoplay` are applied on a best-effort basis (not covered by checks); `ZoomPercentage` maps to `WKWebView.pageZoom`.
 * Content is Safari's WebKit instead of Chromium: expect (rare) rendering/CSS/JS differences, and that the engine version follows the operating system.
 
@@ -80,8 +87,13 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 * The backend is always compiled (`EnableWebView2`, see the root README), so a package built on macOS also runs on Windows. It uses only `Microsoft.Web.WebView2.Core`.
 * `embedded://`, `custom://` and `local://` are registered as custom schemes of the WebView2 environment and served through `WebResourceRequested`
   (same pipeline, CORS headers and redirect handling as macOS).
-* `IsSecurityDisabled` becomes `--disable-web-security`. As the browser process is shared by all the views, the value of the first view created wins.
-  `GlobalSettings.AddCommandLineSwitch` switches are passed to the browser process, `CachePath` is the user data folder (deleted on exit unless `PersistCache`).
+* `IsSecurityDisabled` becomes `--disable-web-security`, which applies to a whole browser process: the views that disable it (and the ones that set
+  `IgnoreCertificateErrors`, whose decisions WebView2 remembers per profile) get their own environment and user data folder (suffixed `-nosecurity` / `-nocertcheck`), so
+  they do not affect the other views. The values are read when the view is created.
+  `GlobalSettings.AddCommandLineSwitch` switches are passed to the browser process. With `PersistCache = false`, `CachePath` is the user data folder: it is deleted on exit
+  (what is still locked then is deleted by the next run, for the folders with the generated name only). With `PersistCache = true` the folder is
+  `%LOCALAPPDATA%\WebViewControl\<application>` and `CachePath` is not used.
+* In WPF all the web views have to be created in the same UI thread (a view created in another one is refused).
 * Views are created before being hosted: until the host has a size they are kept in an invisible, off-screen window so the page still renders.
 * `CloseDeveloperTools()` does nothing (WebView2 cannot close its DevTools window); F12 and `ShowDeveloperTools()` open it.
 * Unlike WebKit, Chromium delivers requests for `http(s)` normally; `ExternalResourceRequested` is still not raised.
@@ -93,5 +105,5 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 
 ## `#if NATIVE_WEBVIEW`
 
-`ReactViewControl.Avalonia` defines `NATIVE_WEBVIEW`. The sources shared with the WPF version have three small conditional blocks:
+`ReactViewControl.Avalonia` (in the ReactView repository, not in this one) defines `NATIVE_WEBVIEW`. The sources of ReactView shared with the WPF version have three small conditional blocks:
 the `CefKeyEvent` handler (keyboard blocking is done inside the page instead) and the synchronous wait of `ExecutionEngine.EvaluateMethod<T>`.

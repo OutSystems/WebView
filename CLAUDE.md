@@ -1,0 +1,60 @@
+# WebView
+
+.NET control that embeds the web view the OS already ships: WebView2 on Windows, WKWebView on macOS (no Chromium bundled). Avalonia and WPF controls
+share the same sources. See `README.md`, `WebViewControl.Avalonia/README.md` and `docs/NativeWebView.md` (the design; parts of it are written for the
+ReactView repository, its header says which names are historical).
+
+## Layout
+
+- `WebViewControl.Avalonia/`: the control and everything shared. `Mac/` (WKWebView through Objective-C P/Invoke), `Windows/` (WebView2), `Native/` (the
+  `INativeBrowser` / `INativeBrowserOwner` seam, helpers), `Resources/NativeBridge.js` (injected in every frame of every document).
+- `WebViewControl.Wpf/`: the WPF control. It compiles `WebViewControl.Avalonia/**/*.cs` by glob (see the csproj) and defines `WPF;WEBVIEW2`.
+- `SampleWebView.Avalonia/`: the sample app. `tests/Tests.WebView/`: NUnit tests (they reference the Avalonia project only).
+
+## Build and test
+
+```bash
+dotnet build WebViewControl.Avalonia/WebViewControl.Avalonia.csproj -c Debug
+dotnet build WebViewControl.Wpf/WebViewControl.Wpf.csproj -c Debug -p:EnableWindowsTargeting=true   # WPF builds on macOS only with this
+dotnet build tests/Tests.WebView/Tests.WebView.csproj
+dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests"
+```
+
+- The WebView2 backend is always compiled, whatever the OS of the build (`-p:EnableWebView2=false` builds without it).
+- The live-browser suites (`CommonTests`, `JavascriptEvaluation`, `LoadTests`, `RequestInterception`, `ResourcesLoading`, `IsolatedJavascriptEvaluation`...) start Avalonia
+  with `UsePlatformDetect` and are meant for Windows (`win-x64;win-arm64`). On macOS the test host crashes at setup, so only the tests that need no browser can run there
+  (the filter above). Windows, WPF and x64 Mac code has only been compiled, never run: say so instead of claiming it works.
+- `tests/TabSwitchRepro` is a manual end to end repro (not an NUnit test): it opens a second tab and switches tabs, and prints the sizes the pages were laid out with and the native trace.
+  `WEBVIEW_NATIVE_TRACE=1 dotnet run --project tests/TabSwitchRepro` (a page that logs more than one size was resized by the host).
+- No CI configuration is in the repository.
+
+## Rules that are easy to break
+
+- **A file used by both UI frameworks must not use Avalonia or WPF types.** The WPF project compiles the whole Avalonia folder except what it excludes by hand
+  (`Mac/**`, `BaseControl.cs`, `WebView.Avalonia.cs`, `ResourcesManager.Avalonia.cs`, `Native/NativeBrowserHost.cs`, `Properties/**`). A new framework-specific file has to
+  be added to that list. Framework differences go in the `WebView.Avalonia.cs` / `WebView.Wpf.cs` partials (for example the `ForwardExceptionExtra` hook), not in `#if WPF`
+  in shared files (`Native/UIThread.cs` is the one exception). Check both projects after a shared change.
+- **The page is not trusted.** The check in `NativeBridge.js` that only the top frame is bridged is not security: a frame can skip it. The native side decides
+  (`Mac/MacBridgeClass.cs` checks the frame and that the body is an `NSString`; `Windows/WinBrowser.cs` checks the origin; `Native/BridgeMessageFilter.cs` holds the pure decisions
+  and has unit tests). Never send an Objective-C selector to an object that comes from the page without checking its class first: an unrecognized selector ends the process.
+- **Frame settings** (keyboard, context menu, file dialogs) are applied in every frame by the first block of `NativeBridge.js`; the top frame hands them down with `postMessage`.
+  The bridge itself (registered objects, script results) only runs in the top frame.
+- **Completions run once.** A deferral, an Objective-C completion block or a resource request must be completed exactly once, whatever the handler of the application
+  does (use `Native/OnceOnly.cs`), and never touched after the view is disposed.
+- **Windows environments.** One WebView2 environment (browser process and user data folder) exists per combination of "web security disabled" and "ignore certificate
+  errors" (folder suffixes `-nosecurity`, `-nocertcheck`): both are decided when the view is created. A failed environment must not be cached.
+- **Scripts only run in the main frame.** The `EvaluateScript*`, `ExecuteScript*` and `...InFrame` methods throw `NotSupportedException` for a named frame.
+- **WPF supports one UI thread** (`UIThread.Capture` refuses a view created in another one).
+- Disposal: abort the pending scripts as soon as it starts (`InnerDispose`), or a pending call that awaits a script never ends.
+
+- **`internal` members are used from other repositories.** `InternalsVisibleTo` grants access to `ReactViewControl` / `ReactViewControl.Avalonia` (the ReactView repository, which
+  calls for example `WebView.InitializeBrowser`) and `Tests.ReactView`. "No caller in this repository" does not mean unused: search `~/Documents/Git/ReactView` before removing or renaming
+  an internal member, or the failure is a `MissingMethodException` when Studio starts.
+
+## Conventions
+
+- `.editorconfig` asks for CRLF, but most of the C# files are LF. Keep the line endings (and BOM) a file already has; do not convert a file you are only editing.
+  `WebView.Avalonia.cs` is CRLF with a BOM.
+- Comments state the behaviour or the rule. Do not describe the CefGlue control that was removed.
+- Version: `Version` in `Directory.Build.props`. Bug fix: patch. New feature: minor. Breaking change: major (see the README).
+- Diagnostics: `WEBVIEW_NATIVE_TRACE=1` writes the native trace to stderr and enables the page diagnostics in `NativeBridge.js`; nothing is registered without it.

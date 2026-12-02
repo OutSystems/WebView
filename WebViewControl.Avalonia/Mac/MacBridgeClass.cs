@@ -223,8 +223,24 @@ namespace WebViewControl.Native.Mac {
             // posted first. The panel is shown a moment later so that the message is handled by then. The handler outlives this callback.
             var handler = Block_copy(completionHandler);
             Avalonia.Threading.DispatcherTimer.RunOnce(() => browser.Guard(() => {
-                ShowOpenPanel(browser.LastFileAcceptFilter, allowsDirectories, allowsMultipleSelection, handler);
-                Block_release(handler);
+                try {
+                    if (browser.IsDisposed) {
+                        // the view was closed in the meantime: nothing was chosen, and no panel for a view that is gone
+                        Block.Call(handler, IntPtr.Zero);
+                        return;
+                    }
+                    ShowOpenPanel(browser.LastFileAcceptFilter, allowsDirectories, allowsMultipleSelection, handler);
+                } catch {
+                    // the page is waiting for the answer: nothing was chosen
+                    try {
+                        Block.Call(handler, IntPtr.Zero);
+                    } catch {
+                        // nothing else to do
+                    }
+                    throw;
+                } finally {
+                    Block_release(handler);
+                }
             }), TimeSpan.FromMilliseconds(OpenPanelDelayInMilliseconds));
         }
 
@@ -298,17 +314,24 @@ namespace WebViewControl.Native.Mac {
 
             // the handler may be completed after this callback returns, so it has to be retained
             var handler = Block_copy(completionHandler);
+
+            // The block must be called, and released, exactly once: the owner can answer twice, or answer and then fail (which leaves
+            // the dialog as "not handled" below). The answer is decided here, before it is dispatched to the UI thread.
+            var answered = new OnceOnly();
             var handled = false;
             browser.Guard(() => {
                 handled = browser.OnJavascriptDialog(kind, text, defaultText, (accepted, value) => {
+                    if (!answered.TryEnter()) {
+                        return;
+                    }
                     browser.RunOnUIThread(() => {
                         CompleteDialog(kind, handler, accepted, value);
                         Block_release(handler);
-                    });
+                    }, onSkipped: () => Block_release(handler)); // (the web view is gone: nothing is left to answer)
                 });
             });
 
-            if (!handled) {
+            if (!handled && answered.TryEnter()) {
                 // no one is interested in the dialog, dismiss it
                 CompleteDialog(kind, handler, false, null);
                 Block_release(handler);

@@ -53,6 +53,27 @@ namespace WebViewControl.Native.Mac {
             MimeTypes = mimeTypes;
         }
 
+        /// <summary>
+        /// Reads the message that <see cref="Script"/> posts when a file input is clicked. False when the message is anything else.
+        /// </summary>
+        public static bool TryReadMessage(string json, out FileAcceptFilter filter) {
+            filter = null;
+            try {
+                using (var document = System.Text.Json.JsonDocument.Parse(json)) {
+                    var root = document.RootElement;
+                    if (root.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                        !root.TryGetProperty("t", out var type) || type.ValueKind != System.Text.Json.JsonValueKind.String || type.GetString() != MessageType) {
+                        return false;
+                    }
+                    var accept = root.TryGetProperty("accept", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
+                    filter = Parse(accept);
+                    return true;
+                }
+            } catch (System.Text.Json.JsonException) {
+                return false;
+            }
+        }
+
         public static FileAcceptFilter Parse(string accept) {
             var extensions = new List<string>();
             var mimeTypes = new List<string>();

@@ -1,4 +1,4 @@
-#pragma warning disable CS0067, CS0414 // events kept for API compatibility but not raised yet
+#pragma warning disable CS0067 // events kept for API compatibility but not raised yet
 
 using System;
 using System.Collections.Generic;
@@ -46,8 +46,11 @@ namespace WebViewControl {
         public event ResourceLoadFailedEventHandler ResourceLoadFailed;
 
         // NOTE: downloads are not supported by the native web views yet, the events are kept for API compatibility
+        [Obsolete("Downloads are not supported by the native web views: this event is never raised")]
         public event DownloadProgressChangedEventHandler DownloadProgressChanged;
+        [Obsolete("Downloads are not supported by the native web views: this event is never raised")]
         public event DownloadStatusChangedEventHandler DownloadCompleted;
+        [Obsolete("Downloads are not supported by the native web views: this event is never raised")]
         public event DownloadStatusChangedEventHandler DownloadCancelled;
 
         public event JavascriptContextCreatedEventHandler JavascriptContextCreated;
@@ -59,7 +62,9 @@ namespace WebViewControl {
         internal event JavascriptContextReleasedEventHandler JavascriptContextReleased;
         internal event JavacriptDialogShowEventHandler JavacriptDialogShown;
 
-        // raised when files (full paths) or text coming from outside of the web view are dragged over it
+        // Raised when files or text coming from outside of the web view are dragged over it. On macOS the full paths of the files are known
+        // when the drag enters. On Windows (WebView2) the paths are only known when the files are dropped: the array that is reported when
+        // the drag enters has an empty entry per file, and the paths are filled in when they are dropped. The dragged text is only reported on macOS.
         internal event FilesDraggingEventHandler FilesDragging;
         internal event TextDraggingEventHandler TextDragging;
 
@@ -144,9 +149,11 @@ namespace WebViewControl {
                 BeforeResourceLoad = null;
                 Navigated = null;
                 LoadFailed = null;
+#pragma warning disable CS0618 // the events that are not raised are released like the others
                 DownloadProgressChanged = null;
                 DownloadCompleted = null;
                 DownloadCancelled = null;
+#pragma warning restore CS0618
                 JavascriptContextCreated = null;
                 TitleChanged = null;
                 UnhandledAsyncException = null;
@@ -163,6 +170,11 @@ namespace WebViewControl {
 
                 Disposed?.Invoke();
             }
+
+            // A pending call can be waiting for a script evaluation (a registered method that awaits EvaluateScript): once the disposal
+            // started the results of the scripts are not processed anymore, so complete them now or the pending call (and so the wait
+            // below) would never end.
+            AbortPendingScripts();
 
             if (JavascriptPendingCalls.CurrentCount > 1) {
                 // avoid dead-lock, wait for all pending calls to finish
@@ -327,6 +339,13 @@ namespace WebViewControl {
         /// Creates the underlying native web view, if it was not created yet. The native view is created when the control is
         /// attached to a window, preloading can be used to create it before that happens.
         /// </summary>
+        /// <summary>
+        /// Creates the native web view ahead of time, with an initial size (ReactViewControl, which has access to the internals, preloads its views with it).
+        /// </summary>
+        internal void InitializeBrowser(int initialWidth, int initialHeight) {
+            EnsureBrowserCreated(initialWidth, initialHeight);
+        }
+
         internal void EnsureBrowserCreated(int width, int height) {
             if (isDisposing || browser.IsCreated) {
                 return;
@@ -370,7 +389,12 @@ namespace WebViewControl {
                 }
             }
 
-            RunInUI(Run);
+            if (UIThread.CheckAccess()) {
+                Run();
+            } else {
+                // posted to the UI thread: the caller is not there to receive the exceptions of the action (an invalid url, for instance)
+                UIThread.Post(() => ExecuteWithAsyncErrorHandling(Run));
+            }
         }
 
         [DebuggerNonUserCode]
@@ -399,8 +423,11 @@ namespace WebViewControl {
                     unhandledAsyncException(eventArgs);
                     handled = eventArgs.Handled;
                 } catch (Exception subscriberException) {
-                    // the callers rely on this not throwing (a request that is waiting for an answer, for instance)
+                    // the callers rely on this not throwing (a request that is waiting for an answer, for instance), but the failure of the
+                    // handler of the application must not disappear: it is always traced, and thrown in the dispatcher in WPF
+                    System.Diagnostics.Trace.TraceError("The UnhandledAsyncException handler threw: " + subscriberException);
                     NativeTrace.Write("the UnhandledAsyncException handler threw: " + subscriberException);
+                    ForwardExceptionExtra(ExceptionDispatchInfo.Capture(subscriberException));
                 }
             }
 
@@ -411,16 +438,36 @@ namespace WebViewControl {
 
         private void ForwardException(ExceptionDispatchInfo exceptionInfo) {
             NativeTrace.Write("unhandled async exception: " + exceptionInfo.SourceException);
-#if WPF
-            // like the cef based WPF web view: the exceptions that no one handled are thrown in the dispatcher, so that they reach the
-            // unhandled exception handling of the application (it must not be an invoke, which would not forward the exception to it)
+            ForwardExceptionExtra(exceptionInfo);
+        }
+
+        /// <summary>
+        /// What the web view of the UI framework does with an exception that no one handled (the WPF one throws it in the dispatcher;
+        /// the Avalonia one does not propagate it, it never did).
+        /// </summary>
+        partial void ForwardExceptionExtra(ExceptionDispatchInfo exceptionInfo);
+
+        /// <summary>
+        /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
+        /// </summary>
+        private static void RunInUI(Action action) {
+            if (UIThread.CheckAccess()) {
+                action();
+            } else {
+                UIThread.Post(action);
+            }
+        }
+
+        private void AsyncExecuteInUI(Action action) {
+            if (isDisposing) {
+                return;
+            }
+            // use async call to avoid dead-locks, otherwise if the source action tries to to evaluate js it would block
             UIThread.Post(() => {
                 if (!isDisposing) {
-                    exceptionInfo.Throw();
+                    ExecuteWithAsyncErrorHandling(action);
                 }
             });
-#endif
-            // the Avalonia web view does not propagate them (it never did)
         }
 
         protected virtual string GetRequestUrl(string url, ResourceType resourceType) => url;

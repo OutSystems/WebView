@@ -22,6 +22,28 @@ namespace WebViewControl.Native.Mac {
             Url = url;
             Method = method;
             Headers = headers;
+            ResourceType = ToResourceType(headers?["Sec-Fetch-Dest"]);
+        }
+
+        // WKURLSchemeTask does not say what the resource is: the fetch metadata that WebKit adds to the request is used when it is there
+        // (otherwise the type is unknown)
+        internal static ResourceType ToResourceType(string fetchDestination) {
+            switch ((fetchDestination ?? string.Empty).ToLowerInvariant()) {
+                case "style":
+                    return ResourceType.Stylesheet;
+                case "script":
+                    return ResourceType.Script;
+                case "image":
+                    return ResourceType.Image;
+                case "font":
+                    return ResourceType.FontResource;
+                case "empty":
+                    return ResourceType.Xhr;
+                case "serviceworker":
+                    return ResourceType.ServiceWorker;
+                default:
+                    return ResourceType.Unknown;
+            }
         }
 
         /// <summary>
@@ -139,7 +161,7 @@ namespace WebViewControl.Native.Mac {
                 var preferences = Send(configuration, Sel("preferences"));
                 SetDeveloperExtras(preferences, allowDeveloperTools);
                 if (IsWebSecurityDisabled && RespondsTo(preferences, "_setWebSecurityEnabled:")) {
-                    // same as the cef based web view with IsSecurityDisabled (--disable-web-security)
+                    // IsSecurityDisabled: the same origin policy is off for this view
                     Send(preferences, Sel("_setWebSecurityEnabled:"), (byte)0);
                 }
 
@@ -189,7 +211,7 @@ namespace WebViewControl.Native.Mac {
         /// WebKit only renders the pages of the views that are visible: a view that is not in a window is "hidden", so requestAnimationFrame never runs,
         /// the timers are throttled and the ResizeObserver notifications are not delivered. The views are created before they are hosted (preload) and
         /// the windows that host them wait for the page to report its layout (the size of the dialogs, of the tooltips) before being shown,
-        /// so a view that is not hosted yet is kept in an invisible window (the chromium based web view always renders).
+        /// so a view that is not hosted yet is kept in an invisible window.
         /// The window is tiny, transparent, ignores the mouse and floats above the normal windows (otherwise the other windows would occlude it).
         /// </summary>
         private void Park() {
@@ -285,10 +307,10 @@ namespace WebViewControl.Native.Mac {
 
         /// <summary>
         /// The web view is inside the avalonia host while the host has a size, and has the size of the host. Otherwise (not hosted, or the host is
-        /// still empty) it is parked and keeps the size it was preloaded with.
+        /// still empty) it is parked and keeps the size of its host, or the size it was preloaded with when it was never hosted.
         /// Avalonia hides the native views of the hosts that are empty, and WebKit does not render a view that is hidden or has an empty frame.
         /// But the host is empty until the page reports the size of its content, which it can only do if it is rendered: so while the host is empty
-        /// the page is laid out, rendered and can report the size of its content as if it was hosted (as the cef based web view did).
+        /// the page is laid out, rendered and can report the size of its content as if it was hosted.
         /// </summary>
         private void UpdateWebViewParent() {
             if (webView == IntPtr.Zero) {
@@ -302,7 +324,12 @@ namespace WebViewControl.Native.Mac {
                 Send(webView, Sel("setFrame:"), new CGRect(0, 0, hostWidth, hostHeight));
             } else {
                 Park();
-                Send(webView, Sel("setFrame:"), new CGRect(0, 0, preloadWidth, preloadHeight));
+                // a view that was hosted keeps the size of its host while it is parked (its tab is not the selected one): the page is not laid
+                // out again, with the preload size and then with the host size, every time the tab is selected. Before it was hosted the
+                // preload size is the best guess of the size it will have.
+                var parkedWidth = HostHasSize ? hostWidth : preloadWidth;
+                var parkedHeight = HostHasSize ? hostHeight : preloadHeight;
+                Send(webView, Sel("setFrame:"), new CGRect(0, 0, parkedWidth, parkedHeight));
             }
         }
 
@@ -502,16 +529,9 @@ namespace WebViewControl.Native.Mac {
             if (json == null) {
                 return;
             }
-            if (json.Contains("\"" + FileAcceptFilter.MessageType + "\"")) {
-                try {
-                    using (var message = System.Text.Json.JsonDocument.Parse(json)) {
-                        if (message.RootElement.TryGetProperty("accept", out var accept)) {
-                            LastFileAcceptFilter = FileAcceptFilter.Parse(accept.GetString());
-                        }
-                    }
-                } catch (System.Text.Json.JsonException) {
-                    LastFileAcceptFilter = FileAcceptFilter.Parse(null);
-                }
+            // the message is read once: only a message of that type is the report of an input (any frame can send it), the others go on
+            if (FileAcceptFilter.TryReadMessage(json, out var acceptFilter)) {
+                LastFileAcceptFilter = acceptFilter;
                 return;
             }
             // only the top frame is bridged (NativeBridge.js enforces it on the page side, which a frame can skip): the messages
@@ -551,7 +571,10 @@ namespace WebViewControl.Native.Mac {
             owner.OnNavigationFailed(url ?? Address, errorCode, description);
         }
 
-        internal void OnContentProcessTerminated() => owner.OnProcessTerminated();
+        // WKWebView does not say why the web content process ended
+        internal void OnContentProcessTerminated() => owner.OnProcessTerminated(ProcessTerminationReason.Crashed);
+
+        internal bool IsDisposed => disposed;
 
         /// <returns>The NSURLSessionAuthChallengeDisposition and the (autoreleased) NSURLCredential to use</returns>
         internal (long disposition, IntPtr credential) OnAuthenticationChallenge(IntPtr challenge) {
@@ -660,8 +683,10 @@ namespace WebViewControl.Native.Mac {
 
         // ---- helpers -------------------------------------------------------------------------------------------------
 
-        internal void RunOnUIThread(Action action) {
+        /// <param name="onSkipped">Called when the action will never run because the browser was disposed</param>
+        internal void RunOnUIThread(Action action, Action onSkipped = null) {
             if (disposed) {
+                onSkipped?.Invoke();
                 return;
             }
             if (Dispatcher.UIThread.CheckAccess()) {
@@ -670,6 +695,8 @@ namespace WebViewControl.Native.Mac {
                 Dispatcher.UIThread.Post(() => {
                     if (!disposed) {
                         Guard(action);
+                    } else {
+                        onSkipped?.Invoke();
                     }
                 });
             }

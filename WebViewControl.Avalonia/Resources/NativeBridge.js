@@ -1,7 +1,7 @@
 // Native <-> javascript bridge for the native web views (WKWebView / WebView2).
 //
-// Injected in the main frame of every document before any page script runs. It provides the same contract
-// the (cef based) WebView used to provide to the pages:
+// Injected in every frame of every document before any page script runs (the bridge itself only runs in the top frame). It provides the contract
+// that the pages of the application expect (the same that the CefGlue based control provided, hence the cefglue name):
 //   - cefglue.checkObjectBound(name): binds a registered .NET object, available afterwards as window[name]
 //   - window[name].method(...args): calls the .NET method, returns a promise with the result
 // and runs scripts sent by the native side, reporting results/errors back.
@@ -66,7 +66,7 @@
 })();
 
 // Files dragged from the file system into the page (WebView2 only): the application has to know that files are being dragged when the drag enters (the
-// cef based web view told it, the drop targets of the application accept or refuse the drag by it) and where they are: a page only gets the names of
+// drop targets of the application accept or refuse the drag by it) and where they are: a page only gets the names of
 // the files, and only when they are dropped. The native side is told how many files are dragged, and gets their full paths when they are dropped (before
 // the page handles the drop).
 (function () {
@@ -115,9 +115,13 @@
     }, true);
 })();
 
-// TEMPORARY drag and drop tracing (needs WEBVIEW_NATIVE_TRACE=1); remove after the investigation.
-// Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
+// Drag and drop diagnostics: they only exist while tracing (WEBVIEW_NATIVE_TRACE=1), nothing is registered otherwise (the keys and the data that
+// are dropped are logged). Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
 (function () {
+    if (!window.__rvTrace) {
+        return;
+    }
+
     function log(text) {
         // only while tracing (WEBVIEW_NATIVE_TRACE=1): it logs the keys and the data that are dropped on the page
         if (!window.__rvTrace) {
@@ -216,21 +220,143 @@
     });
 
     // the drop effect is updated from the answer of the .net side, so a dragover is logged when its outcome changes
-    var lastOutcome = "";
+    var lastWindowOutcome = "";
     ["dragenter", "dragover", "drop", "dragleave"].forEach(function (name) {
         window.addEventListener(name, function (e) {
             var outcome = e.defaultPrevented + "/" + (e.dataTransfer && e.dataTransfer.dropEffect) + "/" + (e.dataTransfer && e.dataTransfer.effectAllowed);
-            if (name === "dragover" && outcome === lastOutcome) {
+            if (name === "dragover" && outcome === lastWindowOutcome) {
                 return;
             }
-            lastOutcome = outcome;
+            lastWindowOutcome = outcome;
             var path = e.composedPath ? e.composedPath() : [];
             log("[DND] after-handlers " + name + " defaultPrevented=" + e.defaultPrevented + " dropEffect=" + (e.dataTransfer && e.dataTransfer.dropEffect) +
                 " effectAllowed=" + (e.dataTransfer && e.dataTransfer.effectAllowed) + " realTarget=" + (path[0] && path[0].tagName ? path[0].tagName + "." + (path[0].getAttribute("class") || "") : "?"));
         }, false);
     });
-    // nothing at all after the last dragover/dragenter: log when a drag leaves without a drop
     log("[DND] document ready frame=[" + where() + "] origin=" + window.origin);
+})();
+
+// The input settings (keyboard, context menu, file dialogs) are applied in every frame: the pages are shown in frames and the
+// events of a frame never reach the listeners of its parent. The top frame receives the settings from the native side (through
+// the bridge below) and hands them down with postMessage; a frame asks its parent for them when it starts. A frame only accepts
+// the settings from its parent.
+(function () {
+    "use strict";
+
+    if (window.__rvFrameFlags) {
+        return;
+    }
+
+    var MESSAGE = "__rvFrameFlags";
+    var ASK = "__rvFrameFlagsAsk";
+    var flags = { keyboard: false, contextMenu: false, fileDialogs: false };
+
+    function forward() {
+        var frames = window.frames;
+        for (var i = 0; i < frames.length; i++) {
+            try {
+                frames[i].postMessage({ t: MESSAGE, flags: flags }, "*");
+            } catch (e) {
+                // ignore
+            }
+        }
+    }
+
+    function set(values) {
+        for (var key in flags) {
+            if (values && Object.prototype.hasOwnProperty.call(values, key)) {
+                flags[key] = !!values[key];
+            }
+        }
+        forward();
+    }
+
+    window.__rvFrameFlags = { set: set };
+
+    var isTop = true;
+    try {
+        isTop = window.top === window;
+    } catch (e) {
+        isTop = false;
+    }
+
+    window.addEventListener("message", function (e) {
+        var data = e.data;
+        if (!data || typeof data !== "object") {
+            return;
+        }
+        if (data.t === MESSAGE) {
+            if (!isTop && e.source === window.parent) {
+                set(data.flags);
+            }
+        } else if (data.t === ASK && e.source && e.source !== window) {
+            try {
+                e.source.postMessage({ t: MESSAGE, flags: flags }, "*");
+            } catch (err) {
+                // ignore
+            }
+        }
+    });
+
+    if (!isTop) {
+        try {
+            window.parent.postMessage({ t: ASK }, "*");
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    ["keydown", "keypress", "keyup"].forEach(function (type) {
+        window.addEventListener(type, function (e) {
+            if (flags.keyboard) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
+        }, true);
+    });
+
+    window.addEventListener("contextmenu", function (e) {
+        if (flags.contextMenu) {
+            e.preventDefault();
+        }
+    }, true);
+
+    // WebView2 has no event for the file chooser: the click that opens it is cancelled instead (a label forwards its click to the
+    // input). The target is taken from the composed path, a click inside a shadow root is retargeted to its host.
+    window.addEventListener("click", function (e) {
+        if (!flags.fileDialogs) {
+            return;
+        }
+        var path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        var target = path.length > 0 ? path[0] : e.target;
+        if (target && target.tagName === "INPUT" && target.type === "file") {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, true);
+
+    // the choosers that are opened without a click on the input
+    var inputPrototype = window.HTMLInputElement && window.HTMLInputElement.prototype;
+    if (inputPrototype && typeof inputPrototype.showPicker === "function") {
+        var originalShowPicker = inputPrototype.showPicker;
+        inputPrototype.showPicker = function () {
+            if (flags.fileDialogs && this.type === "file") {
+                return;
+            }
+            return originalShowPicker.apply(this, arguments);
+        };
+    }
+    ["showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker"].forEach(function (name) {
+        var original = window[name];
+        if (typeof original === "function") {
+            window[name] = function () {
+                if (flags.fileDialogs) {
+                    return Promise.reject(new DOMException("File dialogs are disabled", "AbortError"));
+                }
+                return original.apply(this, arguments);
+            };
+        }
+    });
 })();
 
 (function () {
@@ -253,9 +379,6 @@
     var pendingBinds = new Map();
     var nextCallId = 1;
     var traceEnabled = false;
-    var keyboardDisabled = false;
-    var contextMenuDisabled = false;
-    var fileDialogsDisabled = false;
     var developerKeysEnabled = false;
 
     function postRaw(text) {
@@ -292,7 +415,9 @@
     }
 
     function serialize(value) {
-        return value === undefined ? "null" : JSON.stringify(value, replacer);
+        // JSON.stringify gives undefined (not a string) for a function or a symbol: that is sent as null, a result must always be a string
+        var json = value === undefined ? undefined : JSON.stringify(value, replacer);
+        return json === undefined ? "null" : json;
     }
 
     function describeError(error) {
@@ -394,16 +519,17 @@
 
         // ---- configuration ---------------------------------------------------------------------------------------
 
+        // the input settings are applied in every frame (see window.__rvFrameFlags at the top of this file)
         setKeyboardDisabled: function (disabled) {
-            keyboardDisabled = !!disabled;
+            window.__rvFrameFlags.set({ keyboard: disabled });
         },
 
         setContextMenuDisabled: function (disabled) {
-            contextMenuDisabled = !!disabled;
+            window.__rvFrameFlags.set({ contextMenu: disabled });
         },
 
         setFileDialogsDisabled: function (disabled) {
-            fileDialogsDisabled = !!disabled;
+            window.__rvFrameFlags.set({ fileDialogs: disabled });
         },
 
         setTrace: function (enabled) {
@@ -465,33 +591,9 @@
 
     // ---- input ---------------------------------------------------------------------------------------------------
 
-    ["keydown", "keypress", "keyup"].forEach(function (type) {
-        window.addEventListener(type, function (e) {
-            if (keyboardDisabled) {
-                e.preventDefault();
-                e.stopImmediatePropagation();
-            }
-        }, true);
-    });
-
     window.addEventListener("keydown", function (e) {
         if (developerKeysEnabled && e.key === "F12") {
             post({ t: "f12" });
-        }
-    }, true);
-
-    window.addEventListener("contextmenu", function (e) {
-        if (contextMenuDisabled) {
-            e.preventDefault();
-        }
-    }, true);
-
-    // WebView2 has no event for the file chooser: the click that opens it is cancelled instead (a label forwards its click to the input)
-    window.addEventListener("click", function (e) {
-        var target = e.target;
-        if (fileDialogsDisabled && target && target.tagName === "INPUT" && target.type === "file") {
-            e.preventDefault();
-            e.stopImmediatePropagation();
         }
     }, true);
 

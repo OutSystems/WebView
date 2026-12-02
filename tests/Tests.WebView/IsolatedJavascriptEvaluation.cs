@@ -206,5 +206,47 @@ namespace Tests.WebView {
                 Assert.Throws<NotSupportedException>(() => TargetView.ExecuteScriptFunctionInFrame("Math.abs", "test", "1"));
             });
         }
+
+        [Test(Description = "The protected script methods and loading an address also refuse a frame other than the main frame")]
+        public async Task OtherEntryPointsRefuseNamedFrames() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                Assert.Throws<NotSupportedException>(() => TargetView.LoadUrl("about:blank", "test"));
+                AssertProtectedThrowsNotSupported("ExecuteScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
+                AssertProtectedThrowsNotSupported("EvaluateScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
+            });
+        }
+
+        [Test(Description = "An empty frame name is the main frame, not a frame")]
+        public async Task EmptyFrameNameIsTheMainFrame() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1", ""));
+                Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1", null));
+            });
+        }
+
+        [Test(Description = "A script that returns something that cannot be serialized (a function) completes instead of waiting forever")]
+        public async Task EvaluationOfAFunctionCompletes() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var evaluation = TargetView.EvaluateScript<object>("return function () {}");
+
+                Assert.AreSame(evaluation, await Task.WhenAny(evaluation, Task.Delay(TimeSpan.FromSeconds(10))), "the evaluation did not complete");
+                Assert.IsNull(await evaluation);
+            });
+        }
+
+        private void AssertProtectedThrowsNotSupported(string method, string function, string frameName, object[] arguments) {
+            var info = typeof(WebViewControl.WebView).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(info, method);
+            var closed = info.IsGenericMethodDefinition ? info.MakeGenericMethod(typeof(int)) : info;
+
+            var exception = Assert.Throws<System.Reflection.TargetInvocationException>(() => closed.Invoke(TargetView, new object[] { function, frameName, arguments }));
+            Assert.IsInstanceOf<NotSupportedException>(exception.InnerException);
+        }
     }
 }

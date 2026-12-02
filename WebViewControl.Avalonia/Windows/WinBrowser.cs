@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
@@ -66,7 +67,8 @@ namespace WebViewControl.Native.Win {
                 response = null;
             }
 
-            browser.RunOnUIThread(() => browser.SendResponse(args, deferral, Url, response, content), () => deferral.Complete());
+            // once the browser is disposed the deferral is gone with the core: it must not be touched (the caller is not in the UI thread)
+            browser.RunOnUIThread(() => browser.SendResponse(args, deferral, Url, response, content));
         }
     }
 
@@ -121,8 +123,17 @@ namespace WebViewControl.Native.Win {
 
         private static readonly string[] Schemes = { ResourceUrl.EmbeddedScheme, ResourceUrl.CustomScheme, ResourceUrl.LocalScheme };
 
-        // The environment (the browser process and its user data folder) is shared by all the web views.
-        private static Task<CoreWebView2Environment> environmentTask;
+        // The environment (the browser process and its user data folder) is shared by the web views that need the same browser
+        // arguments. Web security is a browser argument that applies to the whole browser process, so the views that disable it get their
+        // own environment (and user data folder: WebView2 demands the same options for every environment on a folder).
+        // The decision to accept a certificate error is remembered by WebView2 for the host, for every view of the same profile: the views
+        // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
+        private static readonly Dictionary<EnvironmentKey, Task<CoreWebView2Environment>> environmentTasks = new Dictionary<EnvironmentKey, Task<CoreWebView2Environment>>();
+
+        private readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
+
+        // true when this view was created in the environment of the views that ignore the certificate errors
+        private bool ignoreCertificateErrors;
         private static IntPtr parkingWindow;
 
         private readonly INativeBrowserOwner owner;
@@ -185,8 +196,16 @@ namespace WebViewControl.Native.Win {
 
         private async void CreateAsync() {
             try {
-                environmentTask ??= CreateEnvironmentAsync(IsWebSecurityDisabled);
-                environment = await environmentTask;
+                ignoreCertificateErrors = owner.IgnoreCertificateErrors;
+                var key = new EnvironmentKey(IsWebSecurityDisabled, ignoreCertificateErrors);
+                var environmentTask = GetEnvironmentTask(key);
+                try {
+                    environment = await environmentTask;
+                } catch {
+                    // a failed environment must not be kept: the runtime can be installed later, or the folder released
+                    ClearEnvironmentTask(key, environmentTask);
+                    throw;
+                }
                 if (disposed) {
                     return;
                 }
@@ -219,7 +238,32 @@ namespace WebViewControl.Native.Win {
         // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough.
         private const string MinimumRuntimeVersion = "1.0.1150.38";
 
-        private static Task<CoreWebView2Environment> CreateEnvironmentAsync(bool disableWebSecurity) {
+        private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) {
+            lock (environmentTasks) {
+                if (!environmentTasks.TryGetValue(key, out var task)) {
+                    task = CreateEnvironmentAsync(key);
+                    environmentTasks[key] = task;
+                }
+                return task;
+            }
+        }
+
+        private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) {
+            lock (environmentTasks) {
+                if (environmentTasks.TryGetValue(key, out var current) && current == task) {
+                    environmentTasks.Remove(key);
+                }
+            }
+        }
+
+        private static void ClearEnvironmentTasks() {
+            lock (environmentTasks) {
+                environmentTasks.Clear();
+            }
+        }
+
+        private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
+            var disableWebSecurity = key.DisableWebSecurity;
             var settings = WebView.Settings;
 
             // the schemes have to be registered so they behave like http(s) (authority, secure context, cors)
@@ -241,14 +285,18 @@ namespace WebViewControl.Native.Win {
                 allowSingleSignOnUsingOSPrimaryAccount: false,
                 customSchemeRegistrations: registrations);
 
+            // the browser process of an environment is tied to its user data folder: the views without web security have their own
+            var folderSuffix = (key.DisableWebSecurity ? NoSecurityFolderSuffix : string.Empty) + (key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty);
             string userDataFolder;
             if (settings.PersistCache) {
                 var appName = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? "WebViewControl";
-                userDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebViewControl", appName);
+                userDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebViewControl", appName + folderSuffix);
             } else {
-                userDataFolder = settings.CachePath;
-                // the cache is discarded when the process ends
-                AppDomain.CurrentDomain.ProcessExit += (_, __) => TryDeleteFolder(userDataFolder);
+                userDataFolder = settings.CachePath + folderSuffix;
+                // The cache is discarded when the process ends. The browser process can outlive the host for a moment and keep the files
+                // locked, so what cannot be deleted then is deleted by the next run (see DeleteStaleCacheFolders).
+                AppDomain.CurrentDomain.ProcessExit += (_, __) => TryDeleteFolder(userDataFolder, attempts: 5);
+                DeleteStaleCacheFolders(userDataFolder);
             }
 
             return CoreWebView2Environment.CreateAsync(browserExecutableFolder: null, userDataFolder, options);
@@ -260,7 +308,7 @@ namespace WebViewControl.Native.Win {
             var arguments = new List<string>();
 
             if (disableWebSecurity) {
-                // same as the cef based web view with IsSecurityDisabled
+                // IsSecurityDisabled: the same origin policy is off for the whole browser process
                 arguments.Add("--disable-web-security");
             }
             if (settings.EnableVideoAutoplay) {
@@ -280,13 +328,74 @@ namespace WebViewControl.Native.Win {
             return string.Join(" ", arguments);
         }
 
-        private static void TryDeleteFolder(string folder) {
-            try {
-                if (Directory.Exists(folder)) {
-                    Directory.Delete(folder, recursive: true);
+        private const string NoSecurityFolderSuffix = "-nosecurity";
+        private const string IgnoreCertificatesFolderSuffix = "-nocertcheck";
+
+        private static void TryDeleteFolder(string folder, int attempts = 1) {
+            for (var attempt = 0; attempt < attempts; attempt++) {
+                try {
+                    if (Directory.Exists(folder)) {
+                        Directory.Delete(folder, recursive: true);
+                    }
+                    return;
+                } catch {
+                    // the browser process may still be releasing files: try again, the leftovers are deleted by the next run
+                    if (attempt + 1 < attempts) {
+                        Thread.Sleep(200);
+                    }
                 }
-            } catch {
-                // the browser process may still be releasing files, nothing else to do
+            }
+        }
+
+        // the default cache folders of the runs that ended without being able to delete them (see GlobalSettings.CachePath)
+        private static readonly Regex GeneratedCacheFolderName = new Regex("^WebView[0-9a-f]{32}[0-9]+(" + NoSecurityFolderSuffix + ")?(" + IgnoreCertificatesFolderSuffix + ")?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static int staleFoldersDeleted;
+
+        /// <summary>
+        /// Deletes the cache folders that a previous run left behind (the files were still locked by the browser process when it
+        /// exited, or the process was killed). Only the folders with the generated name are touched, and never one that is in use: the
+        /// browser keeps the "lockfile" of the folder open while it runs.
+        /// </summary>
+        private static void DeleteStaleCacheFolders(string currentFolder) {
+            if (Interlocked.Exchange(ref staleFoldersDeleted, 1) != 0) {
+                return;
+            }
+
+            Task.Run(() => {
+                try {
+                    var root = Path.GetDirectoryName(Path.GetFullPath(currentFolder));
+                    if (root == null || !Directory.Exists(root)) {
+                        return;
+                    }
+                    foreach (var folder in Directory.EnumerateDirectories(root)) {
+                        if (!GeneratedCacheFolderName.IsMatch(Path.GetFileName(folder)) || string.Equals(Path.GetFullPath(folder), Path.GetFullPath(currentFolder), StringComparison.OrdinalIgnoreCase)) {
+                            continue;
+                        }
+                        if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(folder) < TimeSpan.FromMinutes(10) || IsInUse(folder)) {
+                            continue;
+                        }
+                        TryDeleteFolder(folder);
+                    }
+                } catch (Exception e) {
+                    NativeTrace.Write("could not delete the cache folders of previous runs: " + e);
+                }
+            });
+        }
+
+        private static bool IsInUse(string folder) {
+            var lockFile = Path.Combine(folder, "lockfile");
+            if (!File.Exists(lockFile)) {
+                return false;
+            }
+            try {
+                using (new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                    return false;
+                }
+            } catch (IOException) {
+                return true; // the browser process of another run has it open
+            } catch (UnauthorizedAccessException) {
+                return true;
             }
         }
 
@@ -310,7 +419,7 @@ namespace WebViewControl.Native.Win {
             var color = settings.BackgroundColor;
             controller.DefaultBackgroundColor = Color.FromArgb(255, color.R, color.G, color.B);
             // The default. Turning it off also stops the drags that start inside the page (an entity dragged from the tree to a flow): the drops
-            // of a WebView2 go through the drop target of its window. The cef based web view accepted external drops too, the pages handle them.
+            // of a WebView2 go through the drop target of its window. External drops are accepted, the pages handle them.
             controller.AllowExternalDrop = true;
             controller.ShouldDetectMonitorScaleChanges = false; // the scale is the one of the avalonia host
             controller.ZoomFactor = zoomFactor;
@@ -541,9 +650,13 @@ namespace WebViewControl.Native.Win {
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
             Guard(() => {
-                // the full paths of the files that were dropped on the page (see NativeBridge.js)
+                // the full paths of the files that were dropped on the page (see NativeBridge.js): only the frames of the application
                 var files = e.AdditionalObjects;
                 if (files != null && files.Count > 0) {
+                    if (!IsTrustedFrame(e.Source)) {
+                        NativeTrace.Write("ignored dropped files from a frame that is not trusted: " + e.Source);
+                        return;
+                    }
                     var paths = new List<string>();
                     foreach (var file in files) {
                         if (file is CoreWebView2File { Path: { Length: > 0 } path }) {
@@ -558,7 +671,7 @@ namespace WebViewControl.Native.Win {
                 if (message != null) {
                     // only the top document is bridged (NativeBridge.js enforces it on the page side, which a frame can skip), except
                     // for the drag of files that is tracked in every frame
-                    if (!IsFromMainDocument(e.Source) && !IsFileDragMessage(message)) {
+                    if (!IsFromMainDocument(e.Source) && !(BridgeMessageFilter.IsFileDragMessage(message) && IsTrustedFrame(e.Source))) {
                         NativeTrace.Write("ignored a message from a frame of another origin: " + e.Source);
                         return;
                     }
@@ -571,31 +684,12 @@ namespace WebViewControl.Native.Win {
         /// Whether a message was posted by a document of the origin of the top document (the frames of another origin cannot be trusted
         /// to call the objects registered by the application).
         /// </summary>
-        private bool IsFromMainDocument(string source) {
-            var mainSource = core?.Source;
-            if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(mainSource)) {
-                return string.Equals(source, mainSource, StringComparison.Ordinal);
-            }
-            if (Uri.TryCreate(source, UriKind.Absolute, out var from) && Uri.TryCreate(mainSource, UriKind.Absolute, out var main)) {
-                return string.Equals(from.Scheme, main.Scheme, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(from.Host, main.Host, StringComparison.OrdinalIgnoreCase)
-                    && from.Port == main.Port;
-            }
-            return string.Equals(source, mainSource, StringComparison.Ordinal);
-        }
+        private bool IsFromMainDocument(string source) => BridgeMessageFilter.IsSameOrigin(source, core?.Source);
 
-        private static bool IsFileDragMessage(string message) {
-            try {
-                using (var document = System.Text.Json.JsonDocument.Parse(message)) {
-                    return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
-                        && document.RootElement.TryGetProperty("t", out var type)
-                        && type.ValueKind == System.Text.Json.JsonValueKind.String
-                        && type.GetString() == "filedrag";
-                }
-            } catch (System.Text.Json.JsonException) {
-                return false;
-            }
-        }
+        /// <summary>
+        /// Whether a frame can report the drag and drop of files: it has the origin of the top document or is served by the application.
+        /// </summary>
+        private bool IsTrustedFrame(string source) => BridgeMessageFilter.IsTrustedFrame(source, core?.Source, Schemes);
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
             Guard(() => {
@@ -656,8 +750,17 @@ namespace WebViewControl.Native.Win {
         }
 
         private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e) {
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                // the environments are dead: the views created from now on need new ones
+                ClearEnvironmentTasks();
+            }
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
-                Guard(owner.OnProcessTerminated);
+                var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
+                             e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
+                Guard(() => owner.OnProcessTerminated(reason));
+            } else {
+                // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
+                NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
             }
         }
 
@@ -665,19 +768,22 @@ namespace WebViewControl.Native.Win {
             var deferral = e.GetDeferral();
 
             // the page is blocked until the deferral completes: it must complete once, whatever the handler of the owner does
-            var completed = 0;
+            var answered = new OnceOnly();
             void Finish(bool accepted, string text) {
-                if (Interlocked.Exchange(ref completed, 1) != 0) {
+                if (!answered.TryEnter()) {
                     return;
                 }
-                try {
-                    if (accepted) {
-                        e.ResultText = text ?? string.Empty;
-                        e.Accept();
+                // the answer can come after the view was closed (and from any thread): the deferral is gone with the core by then
+                RunOnUIThread(() => {
+                    try {
+                        if (accepted) {
+                            e.ResultText = text ?? string.Empty;
+                            e.Accept();
+                        }
+                    } finally {
+                        deferral.Complete();
                     }
-                } finally {
-                    deferral.Complete();
-                }
+                });
             }
 
             Guard(() => {
@@ -716,7 +822,9 @@ namespace WebViewControl.Native.Win {
         private void OnServerCertificateErrorDetected(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e) {
             Guard(() => {
                 var host = new Uri(e.RequestUri).Host;
-                e.Action = owner.OnCertificateError(host) ? CoreWebView2ServerCertificateErrorAction.AlwaysAllow : CoreWebView2ServerCertificateErrorAction.Default;
+                // AlwaysAllow is remembered for the host: only the views of the isolated environment (created ignoring the errors) may use it
+                var allow = ignoreCertificateErrors && owner.OnCertificateError(host);
+                e.Action = allow ? CoreWebView2ServerCertificateErrorAction.AlwaysAllow : CoreWebView2ServerCertificateErrorAction.Default;
             });
         }
 

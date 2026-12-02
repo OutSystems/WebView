@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
@@ -46,35 +46,6 @@ namespace WebViewControl {
         }
 
         protected override void InternalDispose() => Dispose();
-
-        /// <summary>
-        /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
-        /// </summary>
-        private static void RunInUI(Action action) {
-            if (Dispatcher.UIThread.CheckAccess()) {
-                action();
-            } else {
-                Dispatcher.UIThread.Post(action);
-            }
-        }
-
-        private void AsyncExecuteInUI(Action action) {
-            if (isDisposing) {
-                return;
-            }
-            // use async call to avoid dead-locks, otherwise if the source action tries to to evaluate js it would block
-            Dispatcher.UIThread.InvokeAsync(
-                () => {
-                    if (!isDisposing) {
-                        ExecuteWithAsyncErrorHandling(action);
-                    }
-                },
-                DispatcherPriority.Normal);
-        }
-
-        internal void InitializeBrowser(int initialWidth, int initialHeight) {
-            EnsureBrowserCreated(initialWidth, initialHeight);
-        }
 
         /// <summary>
         /// Called when the webview is requesting focus. Return false to allow the

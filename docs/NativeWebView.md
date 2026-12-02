@@ -1,6 +1,9 @@
 > **Note:** this implementation now lives in `WebViewControl.Avalonia` of the WebView repository (it was developed as
 > `WebViewControl.Native.Avalonia` in the ReactView repository). Paths and project names below that refer to ReactView or to
-> `WebViewControl.Native.Avalonia` are historical.
+> `WebViewControl.Native.Avalonia` are historical, and so are the ReactView-era names of the sample (`Sample.Avalonia`), the tests (`Tests.ReactView`), the
+> package (`WebViewControl-Native-Avalonia`, version 5.120.x of the local feed) and the `NATIVE_WEBVIEW` define (it exists in the ReactView repository only).
+> In this repository the project is `WebViewControl.Avalonia` (package `WebViewControl-Avalonia`, plus `-ARM64` and `WebViewControl-WPF`), the sample is
+> `SampleWebView.Avalonia`, the tests are `tests/Tests.WebView`, and the version is the one of `Directory.Build.props`.
 
 # Native WebView support in ReactView (macOS / WKWebView)
 
@@ -139,7 +142,7 @@ For each request `MacBrowser` creates a `MacResourceRequest` and `WebView` runs 
 
 ### 4.2 The JavaScript bridge
 
-`Resources/NativeBridge.js` is injected (`WKUserScript`, document start, main frame only) before any page script. It provides the contract
+`Resources/NativeBridge.js` is injected (`WKUserScript`, document start, in every frame, like WebView2) before any page script. It provides the contract
 the TypeScript loader already used:
 
 * `cefglue.checkObjectBound(name)`: resolves when `window[name]` exists; otherwise asks native to bind it (and waits if the object is
@@ -147,12 +150,17 @@ the TypeScript loader already used:
 * `window[name].method(...args)`: a proxy created by `__rv.defineObject`; every call posts `{t:'call'}` and returns a promise.
   Methods are the public instance methods of the registered .NET object, with the first letter in lower case.
 * Page to native messages (`t`): `ctx` (JS context ready), `call`, `bind`, `res` (result of a script run by native), `jserr`
-  (uncaught error; unhandled promise rejections are not reported, as with cef, so the application's own handler is the only report), `console` (trace only), `f12`.
+  (uncaught error; unhandled promise rejections are not reported, as with cef, so the application's own handler is the only report), `console` (trace only), `f12`,
+  `filedrag` (files are being dragged over the page, with their count; also from frames), `filedrop` (the dropped files, Windows only) and `fileAccept`
+  (the accept attribute of the file input that was clicked, macOS only). Only the top document can call the registered objects: the native side ignores such
+  messages from other frames (the check in the page is not enough, a frame can skip it).
 * Native to page (`window.__rv`): `defineObject`, `undefineObject`, `bound`, `resolve`, `reject`, `reply`, `fail`,
-  `setKeyboardDisabled`, `setContextMenuDisabled`, `setDeveloperKeysEnabled`, `setTrace`.
+  `setKeyboardDisabled`, `setContextMenuDisabled`, `setFileDialogsDisabled`, `setDeveloperKeysEnabled`, `setTrace`. The first three are applied in every frame
+  (the top frame hands them down with `postMessage`).
 * The benign `ResizeObserver loop ...` notice is **not** reported as an error (it is an `ErrorEvent` without an exception, repeats on
   every frame, and CEF never reported it).
-* The script only runs in the top frame (WebView2 injects in every frame).
+* The bridge itself (the registered objects, the script results) only runs in the top frame; the script is injected in every frame because the input settings,
+  the drag and drop fixes and the drag and drop diagnostics (trace only) are needed there.
 
 ### 4.3 Script execution
 
@@ -279,11 +287,14 @@ Chronological, with the way each one was verified.
 * **`ExternalResourceRequested` never fires**: `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
   must use a custom scheme (see the UI Editor images plan in [11.3](#113-open-ui-editor-images)).
 * **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** are resolved natively ([4.1](#41-resources-embedded-custom-local)).
-* **Files/text drag events and downloads are not raised.**
+* **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.
+  **Downloads events are not raised** (they are marked obsolete).
+* **Scripts in frames** (`EvaluateScript*`, `ExecuteScript*`, `...InFrame`) throw `NotSupportedException` for any frame other than the main frame; the cef based control ran them in the named frame.
 * **JavaScript dialogs** (`alert/confirm/prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
 * **Synchronous waits on the UI thread** pump a nested event loop ([4.5](#45-threading-and-synchronous-waits)).
 * **Keyboard events** go straight to the native view (they do not pass through Avalonia).
-* **`OsrEnabled` and `CommandLineSwitches`** are accepted and ignored; `CachePath` is ignored.
+* **`OsrEnabled`, `LogFile`, `EnableErrorLogOnly` and `CommandLineSwitches`** are accepted and ignored on macOS; on Windows only `OsrEnabled`, `LogFile` and `EnableErrorLogOnly`
+  are ignored (`CommandLineSwitches` and `CachePath` are applied). `CachePath` is ignored on macOS.
 * **Right-click "Inspect Element"** attaches the inspector inside the view.
 * The engine is Safari's WebKit: expect rare CSS/JS differences, and the engine version follows the OS. (Two examples found: shadow-root selection,
   ResizeObserver notices.)
@@ -372,13 +383,14 @@ Verification state of the latest work:
   the script queue. `Microsoft.Web.WebView2` is always referenced and the backend always compiled: a package is shared by macOS and Windows (same id per platform, e.g. -ARM64), and one built on macOS without the backend fails on Windows with `PlatformNotSupportedException`. **Written on a Mac: it
   compiles (checked with `-p:EnableWebView2=true`) but has not been run.** To check on Windows: Sample, tooltips/dialog sizing (parking window),
   synchronous waits on the UI thread, keyboard focus when clicking from the web view to an Avalonia control, auth, certificate errors, popups.
-* **CEF removed**: the WPF project (`WebViewControl`, CefGlue) was deleted; its shared sources moved into `WebViewControl.Avalonia`. WPF is no longer supported.
-  A WPF control (`WebViewControl.Wpf`) was added back on top of the same WebView2 backend (shared sources linked from the Avalonia project, `HwndHost`
+* **CEF removed**: the CefGlue based WPF project (`WebViewControl`) was deleted; its shared sources moved into `WebViewControl.Avalonia`.
+  The WPF control is now `WebViewControl.Wpf`, on top of the same WebView2 backend (shared sources linked from the Avalonia project, `HwndHost`
   as the native host); **compiled only, never run**.
   The JS contract name `cefglue.checkObjectBound` is kept because the TypeScript loader of ReactView still uses it.
-* **Packaging/versioning**: `Version` is 5.120.8 (the base was 5.120.7). Packages are consumed from a local NuGet feed. NuGet caches by version, so a
-  rebuilt package with the same version needs the cached folders under `PhoenixIDE/packages/<id>/<version>` deleted. The README versioning rule
-  (`<major>.<cef_version>.<patch>`) no longer applies to the Avalonia packages.
+* **Packaging/versioning**: while it was developed in the ReactView repository the version was 5.120.8 (the base was 5.120.7) and the packages were consumed
+  from a local NuGet feed. In this repository the packages are `WebViewControl-Avalonia[-ARM64]` and `WebViewControl-WPF[-ARM64]`, at the `Version` of
+  `Directory.Build.props` (4.120.2). NuGet caches by version, so a rebuilt package with the same version needs the cached folders under
+  `PhoenixIDE/packages/<id>/<version>` deleted. The versioning rule is the one of the README: there is no CEF version anymore, so the middle number is kept as it was.
 * Harness programs are not in the repository.
 
 ---

@@ -28,6 +28,64 @@ namespace Tests.WebView {
             Assert.IsTrue(handler.Handled);
         }
 
+        [Test(Description = "A response with a stream has the mime type of its extension, and the stream is left to its owner")]
+        public void StreamResponseHasTheMimeTypeOfTheExtension() {
+            var handler = CreateHandler();
+            var stream = new MemoryStream();
+
+            handler.RespondWith(stream, "js");
+
+            Assert.AreSame(stream, handler.Response);
+            Assert.AreEqual(ResourcesManager.GetExtensionMimeType("js"), handler.MimeType);
+            Assert.IsFalse(handler.AutoDisposeStream);
+        }
+
+        [Test(Description = "A text response has no mime type of its own and is not disposed by the handler")]
+        public void TextResponseHasNoMimeType() {
+            var handler = CreateHandler();
+
+            handler.RespondWithText("hello");
+
+            Assert.IsNull(handler.MimeType);
+            Assert.IsFalse(handler.AutoDisposeStream);
+        }
+
+        [Test(Description = "A response with a file has the mime type of the file and the stream is disposed by the handler")]
+        public void FileResponseHasTheMimeTypeOfTheFile() {
+            var file = Path.Combine(Path.GetTempPath(), "webview-test-" + Guid.NewGuid().ToString("N") + ".css");
+            File.WriteAllText(file, "body {}");
+            var handler = CreateHandler();
+            try {
+                handler.RespondWith(file);
+
+                Assert.IsTrue(handler.Handled);
+                Assert.AreEqual(ResourcesManager.GetMimeType(file), handler.MimeType);
+                Assert.IsTrue(handler.AutoDisposeStream);
+            } finally {
+                handler.Response?.Dispose();
+                File.Delete(file);
+            }
+        }
+
+        [Test(Description = "A redirect keeps the address it was given")]
+        public void RedirectKeepsTheAddress() {
+            var handler = CreateHandler();
+
+            handler.Redirect("embedded://webview/other.js");
+
+            Assert.AreEqual("embedded://webview/other.js", handler.RedirectUrl);
+        }
+
+        [Test(Description = "An exception in an async response is ignored when there is no error handler, and the request still completes")]
+        public async Task AsyncResponseErrorWithoutHandlerCompletes() {
+            var handler = CreateHandler();
+
+            handler.BeginAsyncResponse(() => throw new InvalidOperationException("failed"));
+
+            await handler.WaitForAsyncResponsesAsync();
+            Assert.IsFalse(handler.Handled);
+        }
+
         [Test(Description = "Redirecting handles the request")]
         public void RedirectHandlesTheRequest() {
             var handler = CreateHandler();
@@ -57,7 +115,7 @@ namespace Tests.WebView {
             await handler.WaitForAsyncResponsesAsync();
 
             Assert.IsInstanceOf<InvalidOperationException>(reported);
-            Assert.IsFalse(handler.Handled);
+            Assert.AreEqual("failed", reported.Message);
         }
 
         [Test(Description = "Async responses started by other async responses are waited for")]

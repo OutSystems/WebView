@@ -67,7 +67,7 @@ namespace WebViewControl {
                     return;
                 }
 
-                // the reason goes with the url: it is what the loader shows the user, and the cef based web view never failed without saying which
+                // the reason goes with the url: it is what the loader shows the user, so a resource never fails without saying why
                 var reason = ResourcesManager.DescribeMissingResource(urlWithoutQuery.Uri);
                 NativeTrace.Write($"embedded resource not found: {url}: {reason}");
 
@@ -98,7 +98,7 @@ namespace WebViewControl {
             }
 
             // The native web views do not follow redirects of the custom schemes, so the redirect is resolved here and its content
-            // is served in place of the original url. As with the cef based web view, a redirect wins over a response that was also set.
+            // is served in place of the original url. A redirect wins over a response that was also set.
             if (resourceHandler.AutoDisposeStream) {
                 resourceHandler.Response?.Dispose();
             }
@@ -194,10 +194,24 @@ namespace WebViewControl {
             AsyncExecuteInUI(() => Address = url);
         }
 
-        void INativeBrowserOwner.OnProcessTerminated() {
+        void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason) {
             // scripts that were running will never complete
             HandleContextReleased();
-            ForwardUnhandledAsyncException(new RenderProcessCrashedException("WebView render process terminated"));
+
+            const string message = "WebView render process terminated";
+            Exception exception;
+            switch (reason) {
+                case ProcessTerminationReason.Killed:
+                    exception = new RenderProcessKilledException(message, isDisposing);
+                    break;
+                case ProcessTerminationReason.OutOfMemory:
+                    exception = new RenderProcessOutOfMemoryException(message);
+                    break;
+                default:
+                    exception = new RenderProcessCrashedException(message);
+                    break;
+            }
+            ForwardUnhandledAsyncException(exception);
         }
 
         bool INativeBrowserOwner.OnPopupRequested(string url) {
@@ -212,8 +226,9 @@ namespace WebViewControl {
                 } else {
                     UrlHelper.OpenInExternalBrowser(url);
                 }
-            } catch {
-                // do not blow in the users face
+            } catch (Exception e) {
+                // do not blow in the users face, but do not hide the failure either: the native web views never open the popup themselves
+                ForwardUnhandledAsyncException(e);
                 return false;
             }
             return true;
@@ -234,7 +249,7 @@ namespace WebViewControl {
         }
 
         bool INativeBrowserOwner.OnAuthenticationRequested(bool isProxy, string host, int port, string realm, out string userName, out string password) {
-            // same as the cef based web view: the proxy authentication is provided to every authentication request
+            // the proxy authentication is provided to every authentication request
             var credentials = ProxyAuthentication;
             userName = credentials?.UserName;
             password = credentials?.Password;
@@ -242,6 +257,8 @@ namespace WebViewControl {
         }
 
         bool INativeBrowserOwner.OnCertificateError(string host) => IgnoreCertificateErrors;
+
+        bool INativeBrowserOwner.IgnoreCertificateErrors => IgnoreCertificateErrors;
     }
 
     internal static class ResourceHandlerExtensions {

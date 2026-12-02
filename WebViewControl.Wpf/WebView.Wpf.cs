@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -31,16 +32,32 @@ namespace WebViewControl {
             Loaded += OnLoaded;
         }
 
+        // the window that hosts the view now (a view can be moved to another window)
+        private Window hostWindow;
+
         private void OnLoaded(object sender, RoutedEventArgs e) {
             var window = Window.GetWindow(this);
+            if (window == hostWindow) {
+                return;
+            }
+
+            // the window that was left must not dispose a view that is shown somewhere else
+            if (hostWindow != null) {
+                hostWindow.Closed -= OnHostWindowClosed;
+            }
+            hostWindow = window;
             if (window != null) {
-                window.Closed -= OnHostWindowClosed;
                 window.Closed += OnHostWindowClosed;
             }
         }
 
         private void OnHostWindowClosed(object sender, EventArgs e) {
-            ((Window) sender).Closed -= OnHostWindowClosed;
+            var window = (Window) sender;
+            window.Closed -= OnHostWindowClosed;
+            if (window != hostWindow) {
+                return; // not the window of the view anymore
+            }
+            hostWindow = null;
             Dispose();
         }
 
@@ -58,31 +75,14 @@ namespace WebViewControl {
 
         protected override void InternalDispose() => Dispose();
 
-        /// <summary>
-        /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
-        /// </summary>
-        private static void RunInUI(Action action) {
-            if (UIThread.CheckAccess()) {
-                action();
-            } else {
-                UIThread.Post(action);
-            }
-        }
-
-        private void AsyncExecuteInUI(Action action) {
-            if (isDisposing) {
-                return;
-            }
-            // use async call to avoid dead-locks, otherwise if the source action tries to to evaluate js it would block
+        // the exceptions that no one handled are thrown in the dispatcher, so that they reach the
+        // unhandled exception handling of the application (it must not be an invoke, which would not forward the exception to it)
+        partial void ForwardExceptionExtra(ExceptionDispatchInfo exceptionInfo) {
             UIThread.Post(() => {
                 if (!isDisposing) {
-                    ExecuteWithAsyncErrorHandling(action);
+                    exceptionInfo.Throw();
                 }
             });
-        }
-
-        internal void InitializeBrowser(int initialWidth, int initialHeight) {
-            EnsureBrowserCreated(initialWidth, initialHeight);
         }
 
         /// <summary>
