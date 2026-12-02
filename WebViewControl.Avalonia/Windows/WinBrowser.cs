@@ -196,6 +196,7 @@ namespace WebViewControl.Native.Win {
 
         private async void CreateAsync() {
             try {
+                NativeTrace.Write($"creating the web view: runtime folder override={Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") ?? "none"}, runtime={GetRuntimeVersion()}");
                 ignoreCertificateErrors = owner.IgnoreCertificateErrors;
                 var key = new EnvironmentKey(IsWebSecurityDisabled, ignoreCertificateErrors);
                 var environmentTask = GetEnvironmentTask(key);
@@ -206,6 +207,7 @@ namespace WebViewControl.Native.Win {
                     ClearEnvironmentTask(key, environmentTask);
                     throw;
                 }
+                NativeTrace.Write("the WebView2 environment is ready, creating the controller");
                 if (disposed) {
                     return;
                 }
@@ -217,6 +219,7 @@ namespace WebViewControl.Native.Win {
                     return;
                 }
 
+                NativeTrace.Write("the WebView2 controller was created");
                 core = controller.CoreWebView2;
                 await InitializeAsync();
                 if (disposed) {
@@ -225,12 +228,16 @@ namespace WebViewControl.Native.Win {
 
                 isInitialized = true;
                 UpdateWebViewParent();
+                NativeTrace.Write("the web view is initialized");
                 owner.OnBrowserInitialized();
             } catch (Exception e) {
+                NativeTrace.Write("creating the web view failed: " + e);
                 isCreating = false;
                 ReportError(e is WebView2RuntimeNotFoundException
                     ? new InvalidOperationException("The WebView2 runtime is not installed. Install the Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2).", e)
-                    : e);
+                    : e is COMException { HResult: unchecked((int)0x80010106) } // RPC_E_CHANGED_MODE
+                        ? new InvalidOperationException("The web views have to be created in a thread that is a single threaded apartment (STA): the UI thread of the application is a multi threaded one.", e)
+                        : e);
             }
         }
 

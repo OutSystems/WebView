@@ -58,6 +58,11 @@ namespace Tests {
                     Dispatcher.UIThread.MainLoop(CancellationToken.None);
                 });
                 uiThread.IsBackground = true;
+                // WebView2 (and the COM objects of Windows in general) need a single threaded apartment: in a multi threaded one creating the
+                // environment fails with RPC_E_CHANGED_MODE ("Cannot change thread mode after it is set")
+                if (OperatingSystem.IsWindows()) {
+                    uiThread.SetApartmentState(ApartmentState.STA);
+                }
                 uiThread.Start();
                 return taskCompletionSource.Task;
             }
