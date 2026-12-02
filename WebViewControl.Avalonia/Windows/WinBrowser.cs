@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -297,7 +298,7 @@ namespace WebViewControl.Native.Win {
 
             // CustomSchemeRegistrations is null unless the options are created with the list of registrations
             var options = new CoreWebView2EnvironmentOptions(
-                additionalBrowserArguments: BuildBrowserArguments(settings, disableWebSecurity),
+                additionalBrowserArguments: BuildBrowserArguments(settings, key),
                 language: null,
                 targetCompatibleBrowserVersion: MinimumRuntimeVersion,
                 allowSingleSignOnUsingOSPrimaryAccount: false,
@@ -320,7 +321,8 @@ namespace WebViewControl.Native.Win {
             return CoreWebView2Environment.CreateAsync(browserExecutableFolder: null, userDataFolder, options);
         }
 
-        private static string BuildBrowserArguments(GlobalSettings settings, bool disableWebSecurity) {
+        private static string BuildBrowserArguments(GlobalSettings settings, EnvironmentKey key) {
+            var disableWebSecurity = key.DisableWebSecurity;
             // the views are created before they are hosted (preload), the native occlusion calculation would consider them hidden
             var disabledFeatures = new List<string> { "CalculateNativeWinOcclusion" };
             var arguments = new List<string>();
@@ -331,6 +333,16 @@ namespace WebViewControl.Native.Win {
             }
             if (settings.EnableVideoAutoplay) {
                 arguments.Add("--autoplay-policy=no-user-gesture-required");
+            }
+
+            // Remote debugging (CDP), in the builds with REMOTE_DEBUG_SUPPORT, from WEBVIEW_REMOTE_DEBUGGING_PORT. A browser process has one port, and the
+            // views with web security disabled or ignoring certificate errors have their own, so each environment takes the next port: the port itself
+            // for the plain views, +1 without web security, +2 ignoring certificate errors, +3 both. A "remote-debugging-port" switch of the application wins.
+            var debuggingPort = settings.GetRemoteDebuggingPort();
+            if (debuggingPort > 0 && !settings.CommandLineSwitches.Any(item => item.Key.TrimStart('-') == "remote-debugging-port")) {
+                var port = debuggingPort + (key.DisableWebSecurity ? 1 : 0) + (key.IgnoreCertificateErrors ? 2 : 0);
+                NativeTrace.Write($"remote debugging (CDP) of the web views {(key.DisableWebSecurity ? "without web security " : "")}{(key.IgnoreCertificateErrors ? "ignoring certificate errors " : "")}on http://localhost:{port}");
+                arguments.Add("--remote-debugging-port=" + port);
             }
 
             foreach (var item in settings.CommandLineSwitches) {

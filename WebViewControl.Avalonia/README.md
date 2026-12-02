@@ -82,6 +82,15 @@ The page is also inspectable from Safari's *Develop* menu.
 Set the `WEBVIEW_NATIVE_TRACE=1` environment variable to write the bridge traffic (resource requests and responses, messages from the page,
 page console output, failed `fetch`/XHR requests with their url, unhandled async exceptions) to the standard error.
 
+## Remote debugging (CDP, Windows only)
+
+The `WebViewControl-Avalonia-RemoteDebugSupport` package (configuration `ReleaseAvaloniaRemoteDebugSupport`, which defines `REMOTE_DEBUG_SUPPORT`) reads the
+`WEBVIEW_REMOTE_DEBUGGING_PORT` environment variable and passes `--remote-debugging-port` to WebView2, so a Chrome DevTools Protocol client (Edge, Chrome, the Chrome debugger adapter...) can attach
+at `http://localhost:<port>`. Every browser process has its own port, and the views with web security disabled (`IsSecurityDisabled`, which ReactView sets on every view) or ignoring certificate
+errors get their own browser process: the port is used as is for the plain views, +1 without web security, +2 ignoring certificate errors and +3 for both (the `WEBVIEW_NATIVE_TRACE=1` trace prints the
+port of each one). A `remote-debugging-port` switch added with `GlobalSettings.AddCommandLineSwitch` takes precedence. Not available on macOS: WKWebView has no CDP (use Safari's Web Inspector).
+Written for WebView2, not yet run on Windows.
+
 ## WebView2 (Windows) specifics
 
 * The backend is always compiled (`EnableWebView2`, see the root README), so a package built on macOS also runs on Windows. It uses only `Microsoft.Web.WebView2.Core`.
