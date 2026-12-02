@@ -26,6 +26,7 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
     `dotnet run --project tests/Tests.WebView` (NUnitLite arguments go after `--`, for example `-- --where "class == Tests.WebView.LoadTests"`): `Program.cs` starts Avalonia in the
     main thread and runs the tests in another one. The whole suite takes a few seconds.
   - **Windows:** `dotnet test` (the tests start Avalonia in their own thread; `win-x64;win-arm64`). Windows, WPF and x64 Mac code has only been compiled, never run: say so instead of claiming it works.
+  - The Windows build agent has no WebView2 Runtime: run `scripts/install-webview2-runtime.ps1` in a pipeline step before the tests. It downloads a **pinned** Fixed Version runtime (the one of the `Microsoft.Web.WebView2` package in `Directory.Packages.props`: update the script when the package changes) and sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`; cache its `-Destination` folder to avoid the 300 MB download.
   - A view that cannot be created fails the test with the reason after 40 seconds (`WebViewTestBase`), not with the 60 second timeout of the run.
 - `tests/TabSwitchRepro` is a manual end to end repro (not an NUnit test): it opens a second tab and switches tabs, and prints the sizes the pages were laid out with and the native trace.
   `WEBVIEW_NATIVE_TRACE=1 dotnet run --project tests/TabSwitchRepro` (a page that logs more than one size was resized by the host).
