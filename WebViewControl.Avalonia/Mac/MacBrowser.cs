@@ -117,6 +117,25 @@ namespace WebViewControl.Native.Mac {
 
         public bool IsCreated => webView != IntPtr.Zero;
 
+        /// <summary>
+        /// The version of the WebKit framework that the web views use, like "WebKit 20621.2.5.11.8 (macOS 26.0)". WKWebView has no public version:
+        /// it is the one of the framework, which is updated with the OS (and Safari), so the version of macOS is added.
+        /// </summary>
+        internal static string GetRuntimeVersion() {
+            // WebKit is not loaded in the process unless it is loaded
+            dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", 2 /* RTLD_NOW */);
+            var webViewClass = Cls("WKWebView");
+            if (webViewClass == IntPtr.Zero) {
+                return "WebKit not available";
+            }
+            var info = Send(Send(Cls("NSBundle"), Sel("bundleForClass:"), webViewClass), Sel("infoDictionary"));
+            string Read(string key) => info == IntPtr.Zero ? null : FromNSString(Send(info, Sel("objectForKey:"), NSString(key)));
+            var build = Read("CFBundleVersion");
+            var shortVersion = Read("CFBundleShortVersionString");
+            var version = string.IsNullOrEmpty(build) ? shortVersion : build;
+            return $"WebKit {(string.IsNullOrEmpty(version) ? "unknown" : version)} (macOS {Environment.OSVersion.Version})";
+        }
+
         // ---- creation ------------------------------------------------------------------------------------------------
 
         public void Create(int width, int height) {

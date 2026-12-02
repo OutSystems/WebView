@@ -40,14 +40,26 @@ namespace Tests.WebView {
             Assert.IsFalse(handler.AutoDisposeStream);
         }
 
-        [Test(Description = "A text response has no mime type of its own and is not disposed by the handler")]
-        public void TextResponseHasNoMimeType() {
+        [Test(Description = "A text response has the mime type of the requested url and is not disposed by the handler")]
+        public void TextResponseHasTheMimeTypeOfTheUrl() {
             var handler = CreateHandler();
 
             handler.RespondWithText("hello");
 
-            Assert.IsNull(handler.MimeType);
+            Assert.AreEqual(ResourcesManager.GetExtensionMimeType("js"), handler.MimeType);
             Assert.IsFalse(handler.AutoDisposeStream);
+        }
+
+        [TestCase("embedded://webview/index", "text/html", Description = "A document has no extension")]
+        [TestCase("embedded://webview/page.html?x=1.js", "text/html", Description = "The query is not the extension")]
+        [TestCase("embedded://webview/style.css", "text/css")]
+        [TestCase("embedded://webview/data.unknownext", "text/plain", Description = "Never served as a download")]
+        public void TextResponseMimeTypeIsInferredFromTheUrl(string url, string expected) {
+            var handler = new ResourceHandler("GET", url, null, null, null);
+
+            handler.RespondWithText("hello");
+
+            Assert.AreEqual(expected, handler.MimeType);
         }
 
         [Test(Description = "A response with a file has the mime type of the file and the stream is disposed by the handler")]

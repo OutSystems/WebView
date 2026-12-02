@@ -83,6 +83,15 @@ namespace WebViewControl {
 
         public static GlobalSettings Settings { get; } = new GlobalSettings();
 
+        private static readonly Lazy<string> nativeRuntimeVersion = new Lazy<string>(NativeBrowserFactory.GetRuntimeVersion);
+
+        /// <summary>
+        /// The version of the web view runtime of the OS that renders the pages: the WebView2 runtime on Windows ("WebView2 runtime 131.0.2903.86"),
+        /// the WebKit framework on macOS ("WebKit 20621.2.5.11.8 (macOS 26.0)"). For diagnostic reports, to tell whether an issue depends on it.
+        /// It does not need a web view to exist, and never throws: when it cannot be read the text says so.
+        /// </summary>
+        public static string NativeRuntimeVersion => nativeRuntimeVersion.Value;
+
         public WebView() : this(false) { }
 
         /// <param name="useSharedDomain">Shared domains means that the webview default domain will always be the same. When <paramref ref="useSharedDomain"/> is false a
@@ -165,8 +174,11 @@ namespace WebViewControl {
                 AsyncCancellationTokenSource.Dispose();
 
                 // the native objects can only be released in the UI thread (the finalizer thread is not)
+                // (there is none when the construction failed before it was created: the finalizer still runs for the partially built object)
                 var nativeBrowser = browser;
-                RunInUI(() => nativeBrowser.Dispose());
+                if (nativeBrowser != null) {
+                    RunInUI(() => nativeBrowser.Dispose());
+                }
 
                 Disposed?.Invoke();
             }

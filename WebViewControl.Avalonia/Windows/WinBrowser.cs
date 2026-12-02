@@ -238,6 +238,17 @@ namespace WebViewControl.Native.Win {
         // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough.
         private const string MinimumRuntimeVersion = "1.0.1150.38";
 
+        /// <summary>
+        /// The version of the WebView2 runtime that is installed (the evergreen runtime updates itself, so it can change while the application runs).
+        /// </summary>
+        internal static string GetRuntimeVersion() {
+            try {
+                return "WebView2 runtime " + CoreWebView2Environment.GetAvailableBrowserVersionString();
+            } catch (WebView2RuntimeNotFoundException) {
+                return "WebView2 runtime not installed";
+            }
+        }
+
         private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) {
             lock (environmentTasks) {
                 if (!environmentTasks.TryGetValue(key, out var task)) {

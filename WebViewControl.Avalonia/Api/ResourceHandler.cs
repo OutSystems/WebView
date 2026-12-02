@@ -74,7 +74,23 @@ namespace WebViewControl {
             stream.Write(preamble, 0, preamble.Length);
             stream.Write(bytes, 0, bytes.Length);
             stream.Position = 0;
-            SetResponse(stream, mimeType: null, autoDisposeStream: false);
+            SetResponse(stream, GetTextMimeType(), autoDisposeStream: false);
+        }
+
+        /// <summary>
+        /// The native web views do not look at the content to guess what a response is (the CEF based one did), and a response without a
+        /// type is served as a download: HTML would not render and scripts and stylesheets would be refused. The text is typed by the extension
+        /// of the requested url (a document without one is html), or is plain text when the extension is not known.
+        /// </summary>
+        private string GetTextMimeType() {
+            string extension = null;
+            try {
+                extension = Path.GetExtension(new Uri(Url).AbsolutePath);
+            } catch (Exception e) when (e is UriFormatException || e is ArgumentNullException) {
+                // not an absolute url: handled as a document
+            }
+            var mimeType = ResourcesManager.GetExtensionMimeType(extension);
+            return mimeType == "application/octet-stream" ? "text/plain" : mimeType;
         }
 
         public void RespondWith(Stream stream, string extension = null) {
