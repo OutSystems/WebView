@@ -237,7 +237,8 @@ namespace Tests.WebView {
                     Assert.AreEqual(2, stack.Length);
                     // the html is served from the local scheme of the web view (the cef based one reported about:blank)
                     StringAssert.IsMatch(@"^   at foo in (embedded|custom|local)://\S+:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.IsMatch(@"^   at <anonymous> in (embedded|custom|local)://\S+:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    // the anonymous callback is named by the engine: <anonymous> by WebKit, eval by the V8 of WebView2 (the code comes from an evaluation)
+                    StringAssert.IsMatch(@"^   at (<anonymous>|eval) in (embedded|custom|local)://\S+:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);
