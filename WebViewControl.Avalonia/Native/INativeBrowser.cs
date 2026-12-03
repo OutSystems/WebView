@@ -66,14 +66,14 @@ namespace WebViewControl.Native {
         /// </summary>
         public ResourceType ResourceType { get; protected set; }
 
-        private int completed;
+        private readonly OnceOnly completed = new OnceOnly();
 
         /// <summary>
         /// Completes the request, once whatever the handler of the application does. A null response completes the request with a 404.
         /// The content is read in the calling thread (it can be slow), and sent in the UI thread.
         /// </summary>
         public void Complete(ResourceResponse response) {
-            if (System.Threading.Interlocked.Exchange(ref completed, 1) != 0) {
+            if (!completed.TryEnter()) {
                 return;
             }
 
@@ -140,7 +140,8 @@ namespace WebViewControl.Native {
         void OnTitleChanged(string title);
         void OnAddressChanged(string url);
         /// <param name="reason">Why the process ended, as far as the native web view knows it</param>
-        void OnProcessTerminated(ProcessTerminationReason reason);
+        /// <param name="details">What the native web view says about the failure (the raw reason, the exit code, the frames that were in the process...), to be able to understand it afterwards</param>
+        void OnProcessTerminated(ProcessTerminationReason reason, string details);
         /// <returns>True when the popup request was handled</returns>
         bool OnPopupRequested(string url);
         /// <returns>True when the dialog was handled by the owner (it must call <paramref name="complete"/> later), false to use the default behavior</returns>
@@ -226,7 +227,9 @@ namespace WebViewControl.Native {
         /// <summary>
         /// Runs the script in the main frame without waiting for the result.
         /// </summary>
-        void RunScript(string script);
+        /// <param name="script">The script to run.</param>
+        /// <param name="onError">Called with the reason when the platform refuses the script (it could not be parsed). Errors thrown while it runs are reported through the bridge instead.</param>
+        void RunScript(string script, Action<string> onError = null);
 
         double ZoomFactor { get; set; }
 

@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using WebViewControl.Native;
 
@@ -194,11 +195,15 @@ namespace WebViewControl {
             AsyncExecuteInUI(() => Address = url);
         }
 
-        void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason) {
+        // how many times the process of this view ended: a page that crashes in a loop is not a single event
+        private int processTerminationCount;
+
+        void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason, string details) {
             // scripts that were running will never complete
             HandleContextReleased();
 
-            const string message = "WebView render process terminated";
+            var crashCount = Interlocked.Increment(ref processTerminationCount);
+            var message = $"WebView render process terminated ({reason}; {details}; page '{browser.Address}'; {NativeRuntimeVersion}; termination {crashCount} of this view)";
             Exception exception;
             switch (reason) {
                 case ProcessTerminationReason.Killed:

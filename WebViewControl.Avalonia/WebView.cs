@@ -363,7 +363,13 @@ namespace WebViewControl {
                 return;
             }
 
-            browser.Create(width, height);
+            try {
+                browser.Create(width, height);
+            } catch (Exception e) {
+                // the scripts that wait for the view must not wait forever
+                FailPendingWork(e);
+                throw;
+            }
 
             if (browser.IsCreated) {
                 RunPendingInitialization();

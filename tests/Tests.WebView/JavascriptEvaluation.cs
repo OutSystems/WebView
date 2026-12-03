@@ -121,7 +121,35 @@ namespace Tests.WebView {
 
                 Assert.AreEqual(2, await healthy);
                 var exception = await Assertions.AssertThrows<JavascriptException>(async () => await broken);
-                Assert.IsNotNull(exception);
+                // it must be the reason, not the timeout that would also end the wait
+                StringAssert.DoesNotContain("Timeout", exception.Message);
+            });
+        }
+
+        [Test(Description = "Scripts run in the order they were queued, whatever their kind")]
+        public async Task ScriptsRunInQueueOrder() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.queueOrder = 1;");
+                var before = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+                TargetView.ExecuteScript("window.queueOrder = 2;");
+                var after = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(1, await before, "the evaluation queued before the change must not see it");
+                Assert.AreEqual(2, await after);
+            });
+        }
+
+        [Test(Description = "The scripts that wait for a web view that could not be created fail with the reason")]
+        public async Task ScriptsFailWhenTheWebViewCannotBeCreated() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var evaluation = view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30));
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await evaluation);
+                Assert.AreSame(reason, exception);
             });
         }
 
@@ -134,6 +162,26 @@ namespace Tests.WebView {
                 await Load("<html><body>another page</body></html>");
 
                 await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+            });
+        }
+
+        [Test(Description = "A terminated render process is reported with what is known about it, to be able to understand why it ended")]
+        public async Task RenderProcessTerminationIsReportedWithDetails() {
+            var reported = new TaskCompletionSource<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    ((WebViewControl.Native.INativeBrowserOwner) TargetView).OnProcessTerminated(WebViewControl.Native.ProcessTerminationReason.Crashed, "kind RenderProcessExited, exit code 5");
+
+                    var exception = await reported.Task;
+                    Assert.IsInstanceOf<WebViewControl.RenderProcessCrashedException>(exception);
+                    StringAssert.Contains("kind RenderProcessExited, exit code 5", exception.Message);
+                    StringAssert.Contains("termination 1 of this view", exception.Message);
+                    StringAssert.Contains(WebViewControl.WebView.NativeRuntimeVersion, exception.Message);
+                },
+                e => {
+                    reported.TrySetResult(e);
+                    return true;
+                });
             });
         }
 

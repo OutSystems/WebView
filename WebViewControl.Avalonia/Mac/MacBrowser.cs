@@ -467,10 +467,12 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
-        public void RunScript(string script) {
+        public void RunScript(string script, Action<string> onError = null) {
             if (webView != IntPtr.Zero && !disposed) {
-                // results (and errors) are reported through the bridge, the completion handler is not needed
-                Send(webView, Sel("evaluateJavaScript:completionHandler:"), NSString(script), IntPtr.Zero);
+                // results (and errors thrown while the script runs) are reported through the bridge. The completion handler is only
+                // needed to learn about a script that could not be parsed
+                var handler = onError == null ? IntPtr.Zero : ScriptCompletion.Create(onError);
+                Send(webView, Sel("evaluateJavaScript:completionHandler:"), NSString(script), handler);
             }
         }
 
@@ -544,7 +546,7 @@ namespace WebViewControl.Native.Mac {
 
         public void SelectAll() => PerformAction("selectAll:", "selectAll");
 
-        // the responder chain of the web view reaches the focused frame; without those actions the page is asked to do it (in every frame, see PerformEditInFocusedFrame)
+        // the responder chain of the web view reaches the focused frame; without those actions the page is asked to do it (in every frame, see the edit command relay of NativeBridge.js)
         public void Undo() => PerformAction("undo:", "undo");
 
         public void Redo() => PerformAction("redo:", "redo");
@@ -616,8 +618,8 @@ namespace WebViewControl.Native.Mac {
             owner.OnNavigationFailed(url ?? Address, errorCode, description);
         }
 
-        // WKWebView does not say why the web content process ended
-        internal void OnContentProcessTerminated() => owner.OnProcessTerminated(ProcessTerminationReason.Crashed);
+        // WKWebView does not say why the web content process ended (not even the exit code)
+        internal void OnContentProcessTerminated() => owner.OnProcessTerminated(ProcessTerminationReason.Crashed, "WKWebView webViewWebContentProcessDidTerminate (the reason is not reported by WebKit)");
 
         internal bool IsDisposed => disposed;
 
@@ -731,7 +733,14 @@ namespace WebViewControl.Native.Mac {
         /// <param name="onSkipped">Called when the action will never run because the browser was disposed</param>
         internal void RunOnUIThread(Action action, Action onSkipped = null) {
             if (disposed) {
-                onSkipped?.Invoke();
+                // what is skipped is still done where the action would have run (WebKit expects its handlers to be called in the main thread)
+                if (onSkipped != null) {
+                    if (Dispatcher.UIThread.CheckAccess()) {
+                        Guard(onSkipped);
+                    } else {
+                        Dispatcher.UIThread.Post(() => Guard(onSkipped));
+                    }
+                }
                 return;
             }
             if (Dispatcher.UIThread.CheckAccess()) {

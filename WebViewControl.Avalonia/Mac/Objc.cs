@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -202,6 +203,89 @@ namespace WebViewControl.Native.Mac {
         public static void Call(IntPtr block, byte argument) => ((delegate* unmanaged[Cdecl]<IntPtr, byte, void>)InvokePointer(block))(block, argument);
 
         public static void Call(IntPtr block, long argument1, IntPtr argument2) => ((delegate* unmanaged[Cdecl]<IntPtr, long, IntPtr, void>)InvokePointer(block))(block, argument1, argument2);
+    }
+
+    /// <summary>
+    /// The completion handler of evaluateJavaScript:completionHandler:, <c>void (^)(id result, NSError *error)</c>, that reports the
+    /// scripts the web view refused to run (the ones that cannot be parsed).
+    /// </summary>
+    internal static unsafe class ScriptCompletion {
+
+        // WKErrorJavaScriptExceptionOccurred: also what a syntax error is reported as. The other errors are about the result of a
+        // script (a type that cannot be serialized), which is not of interest here
+        private const long JavaScriptExceptionOccurred = 4;
+        private const int GlobalBlockFlag = 1 << 28;
+
+        // struct Block_literal { void* isa; int flags; int reserved; void* invoke; void* descriptor; } + the callback id
+        private const int BlockSize = 40;
+        private const int IdOffset = 32;
+
+        private static readonly object SyncRoot = new object();
+        private static readonly Dictionary<long, Action<string>> Callbacks = new Dictionary<long, Action<string>>();
+        private static readonly List<IntPtr> Spent = new List<IntPtr>();
+        private static IntPtr descriptor;
+        private static IntPtr globalBlockClass;
+        private static long nextId;
+
+        /// <summary>
+        /// A block that calls <paramref name="onError"/> when the script fails to run. A global block is never copied nor released by the
+        /// runtime, so it lives until it is invoked.
+        /// </summary>
+        public static IntPtr Create(Action<string> onError) {
+            lock (SyncRoot) {
+                // the memory of the blocks that were called is released only now: the runtime still looks at the block right after calling it
+                foreach (var spent in Spent) {
+                    Marshal.FreeHGlobal(spent);
+                }
+                Spent.Clear();
+
+                if (descriptor == IntPtr.Zero) {
+                    descriptor = Marshal.AllocHGlobal(16);
+                    ((ulong*)descriptor)[0] = 0;
+                    ((ulong*)descriptor)[1] = BlockSize;
+                    globalBlockClass = Objc.dlsym(new IntPtr(-2) /* RTLD_DEFAULT */, "_NSConcreteGlobalBlock");
+                }
+
+                var id = ++nextId;
+                Callbacks.Add(id, onError);
+
+                var block = Marshal.AllocHGlobal(BlockSize);
+                *(IntPtr*)block = globalBlockClass;
+                *(int*)((byte*)block + 8) = GlobalBlockFlag;
+                *(int*)((byte*)block + 12) = 0;
+                *(IntPtr*)((byte*)block + 16) = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&Invoke;
+                *(IntPtr*)((byte*)block + 24) = descriptor;
+                *(long*)((byte*)block + IdOffset) = id;
+                return block;
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+        private static void Invoke(IntPtr block, IntPtr result, IntPtr error) {
+            try {
+                var id = *(long*)((byte*)block + IdOffset);
+                Action<string> callback;
+                lock (SyncRoot) {
+                    Callbacks.Remove(id, out callback);
+                    Spent.Add(block);
+                }
+
+                if (callback == null || error == IntPtr.Zero) {
+                    return;
+                }
+                if ((long)Objc.Send(error, Objc.Sel("code")) != JavaScriptExceptionOccurred) {
+                    return;
+                }
+
+                // the description has the reason (a javascript exception: "SyntaxError: ...") in the user info
+                var userInfo = Objc.Send(error, Objc.Sel("userInfo"));
+                var message = userInfo == IntPtr.Zero ? IntPtr.Zero : Objc.Send(userInfo, Objc.Sel("objectForKey:"), Objc.NSString("WKJavaScriptExceptionMessage"));
+                var text = message != IntPtr.Zero ? Objc.FromNSString(message) : Objc.FromNSString(Objc.Send(error, Objc.Sel("localizedDescription")));
+                callback(text);
+            } catch {
+                // an exception cannot cross into the runtime
+            }
+        }
     }
 
     /// <summary>

@@ -117,6 +117,8 @@ namespace WebViewControl.Native.Win {
         // The decision to accept a certificate error is remembered by WebView2 for the host, for every view of the same profile: the views
         // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
         private static readonly Dictionary<EnvironmentKey, Task<CoreWebView2Environment>> environmentTasks = new Dictionary<EnvironmentKey, Task<CoreWebView2Environment>>();
+        // the UI thread the environments belong to
+        private static Thread environmentsThread;
 
         internal readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
 
@@ -219,8 +221,7 @@ namespace WebViewControl.Native.Win {
                 owner.OnBrowserInitialized();
             } catch (Exception e) {
                 NativeTrace.Write("creating the web view failed: " + e);
-                // the environment may be the cause (its folder, its process): the next view creates a new one
-                ClearEnvironmentTasks();
+                isInitialized = false;
                 if (!disposed) {
                     try {
                         ReleaseController();
@@ -263,7 +264,7 @@ namespace WebViewControl.Native.Win {
             lock (environmentTasks) {
                 // the environments belong to the UI thread that created them (a WebView2 environment is used from its thread): the views of another UI thread
                 // (WPF accepts a new one once the previous is gone) start their own
-                var thread = Environment.CurrentManagedThreadId;
+                var thread = Thread.CurrentThread;
                 if (environmentsThread != thread) {
                     environmentTasks.Clear();
                     environmentsThread = thread;
@@ -284,8 +285,6 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        private static int environmentsThread;
-
         private static void ClearEnvironmentTasks() {
             lock (environmentTasks) {
                 environmentTasks.Clear();
@@ -293,7 +292,6 @@ namespace WebViewControl.Native.Win {
         }
 
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
-            var disableWebSecurity = key.DisableWebSecurity;
             var settings = WebView.Settings;
 
             // the schemes have to be registered so they behave like http(s) (authority, secure context, cors)
@@ -337,10 +335,10 @@ namespace WebViewControl.Native.Win {
 
         /// <param name="debuggingPort">The port of the remote debugging (CDP) of the plain views, 0 for none (see <see cref="GlobalSettings.GetRemoteDebuggingPort"/>).</param>
         internal static string BuildBrowserArguments(GlobalSettings settings, EnvironmentKey key, int debuggingPort) {
-            var disableWebSecurity = key.DisableWebSecurity;
             // the views are created before they are hosted (preload), the native occlusion calculation would consider them hidden
             var disabledFeatures = new List<string> { "CalculateNativeWinOcclusion" };
             var arguments = new List<string>();
+            var disableWebSecurity = key.DisableWebSecurity;
 
             if (disableWebSecurity) {
                 // IsSecurityDisabled: the same origin policy is off for the whole browser process
@@ -650,12 +648,19 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        public void RunScript(string script) {
+        public void RunScript(string script, Action<string> onError = null) {
             if (core == null || disposed) {
                 return;
             }
-            // results (and errors) are reported through the bridge
-            core.ExecuteScriptAsync(script).ContinueWith(t => ReportError(t.Exception), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            // results (and errors thrown while the script runs) are reported through the bridge. A script that cannot be parsed is not: the
+            // plain ExecuteScriptAsync answers "null" to it, the result object says that it failed
+            core.ExecuteScriptWithResultAsync(script).ContinueWith(t => {
+                if (t.IsFaulted) {
+                    ReportError(t.Exception);
+                } else if (t.IsCompletedSuccessfully && !t.Result.Succeeded && onError != null) {
+                    onError(t.Result.Exception?.Message ?? "The script could not be run");
+                }
+            }, CancellationToken.None, TaskContinuationOptions.NotOnCanceled, TaskScheduler.Default);
         }
 
         private void CallProtocol(string method, string parametersJson) {
@@ -818,11 +823,39 @@ namespace WebViewControl.Native.Win {
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
                 var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
                              e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
-                Guard(() => owner.OnProcessTerminated(reason));
+                var details = DescribeProcessFailure(e);
+                Guard(() => owner.OnProcessTerminated(reason, details));
             } else {
                 // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
                 NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
             }
+        }
+
+        private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e) {
+            var details = new StringBuilder($"kind {e.ProcessFailedKind}, reason {e.Reason}, exit code {e.ExitCode} (0x{e.ExitCode:X8})");
+            try {
+                if (!string.IsNullOrEmpty(e.ProcessDescription)) {
+                    details.Append($", process '{e.ProcessDescription}'");
+                }
+
+                // what the failed process was showing
+                var frames = e.FrameInfosForFailedProcess;
+                if (frames != null && frames.Count > 0) {
+                    details.Append(", frames [");
+                    details.Append(string.Join("; ", frames.Take(5).Select(frame => string.IsNullOrEmpty(frame.Name) ? frame.Source : frame.Name + " " + frame.Source)));
+                    details.Append(frames.Count > 5 ? $"; ... {frames.Count - 5} more]" : "]");
+                }
+
+                // the browser writes the crash dumps there (Crashpad), when it collects them
+                var userDataFolder = core?.Environment?.UserDataFolder;
+                if (!string.IsNullOrEmpty(userDataFolder)) {
+                    details.Append($", crash reports in '{Path.Combine(userDataFolder, "EBWebView", "Crashpad", "reports")}'");
+                }
+            } catch (Exception describeException) {
+                // the core can be gone already: what was collected is enough
+                details.Append($", (more details not available: {describeException.GetType().Name})");
+            }
+            return details.ToString();
         }
 
         private void OnScriptDialogOpening(object sender, CoreWebView2ScriptDialogOpeningEventArgs e) {

@@ -17,7 +17,7 @@ ReactView repository, its header says which names are historical).
 dotnet build WebViewControl.Avalonia/WebViewControl.Avalonia.csproj -c Debug
 dotnet build WebViewControl.Wpf/WebViewControl.Wpf.csproj -c Debug -p:EnableWindowsTargeting=true   # WPF builds on macOS only with this
 dotnet build tests/Tests.WebView/Tests.WebView.csproj
-dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~NativeBackgroundTests|FullyQualifiedName~WinBrowserArgumentsTests"
+dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~WinBrowserArgumentsTests"
 ```
 
 - The WebView2 backend is always compiled, whatever the OS of the build (`-p:EnableWebView2=false` builds without it).

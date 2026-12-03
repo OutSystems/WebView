@@ -26,6 +26,16 @@ namespace WebViewControl {
             public string Script { get; }
 
             /// <summary>
+            /// Set when the caller stopped waiting (timeout): the script is not sent if it was not yet, and its result is not wanted.
+            /// </summary>
+            public volatile bool Abandoned;
+
+            /// <summary>
+            /// The id the evaluation runs with, 0 while it was not sent.
+            /// </summary>
+            public int Id;
+
+            /// <summary>
             /// We store the function name apart from the script and use it later in the exception details
             /// this prevents any params to be shown in the message because they can contain sensitive information
             /// </summary>
@@ -483,9 +493,6 @@ namespace WebViewControl {
                 task.Completion?.TrySetException(error);
             }
             AbortRunningEvaluations(error);
-            lock (SyncRoot) {
-                pendingInitialization = null;
-            }
         }
 
         private void AbortPendingScripts() {
@@ -525,10 +532,10 @@ namespace WebViewControl {
         /// Sends the queued scripts to the browser, if the javascript context is available. Must be called in the UI thread.
         /// </summary>
         private void FlushScripts() {
-            var batch = new StringBuilder();
-            // an evaluation is sent on its own: a syntax error is raised when the source is parsed, where no try/catch can reach it, and takes
-            // the whole batch with it (the awaited call would never complete). Fire-and-forget scripts are still sent together.
-            List<string> evaluations = null;
+            // queue order is kept. Each script is sent on its own: a syntax error is raised when the source is parsed, where no try/catch can
+            // reach it, and takes everything sent with it (the awaited call would never complete); sent apart, the platform reports it to the
+            // script that caused it
+            var toSend = new List<(string Script, int Id, string FunctionName)>();
 
             lock (pendingScripts) {
                 flushScheduled = false;
@@ -539,24 +546,44 @@ namespace WebViewControl {
 
                 while (pendingScripts.Count > 0) {
                     var task = pendingScripts.Dequeue();
+                    if (task.Abandoned) {
+                        continue;
+                    }
                     if (task.Completion == null) {
-                        batch.AppendLine(WrapScriptToExecute(task));
+                        toSend.Add((WrapScriptToExecute(task), 0, task.FunctionName));
                     } else {
                         var id = nextEvaluationId++;
+                        task.Id = id;
                         runningEvaluations.Add(id, task);
-                        (evaluations ??= new List<string>()).Add(WrapScriptToEvaluate(id, task));
+                        toSend.Add((WrapScriptToEvaluate(id, task), id, task.FunctionName));
                     }
                 }
             }
 
-            if (batch.Length > 0) {
-                browser.RunScript(batch.ToString());
+            foreach (var (script, id, functionName) in toSend) {
+                var evaluationId = id;
+                var name = functionName;
+                browser.RunScript(script, error => HandleScriptParseError(evaluationId, name, error));
             }
-            if (evaluations != null) {
-                foreach (var evaluation in evaluations) {
-                    browser.RunScript(evaluation);
+        }
+
+        /// <summary>
+        /// The platform refused to run the script (it could not be parsed), so it never got to report back through the bridge.
+        /// </summary>
+        private void HandleScriptParseError(int id, string functionName, string error) {
+            var exception = CreateJavascriptException("SyntaxError", error, string.Empty, functionName);
+            if (id == 0) {
+                ForwardUnhandledAsyncException(exception, frameName: string.Empty);
+                return;
+            }
+
+            ScriptTask task;
+            lock (pendingScripts) {
+                if (!runningEvaluations.Remove(id, out task)) {
+                    return;
                 }
             }
+            task.Completion.TrySetException(exception);
         }
 
         private static string WrapScriptToExecute(ScriptTask task) =>
@@ -584,8 +611,14 @@ namespace WebViewControl {
         private async Task<T> AwaitEvaluation<T>(ScriptTask scriptTask, TimeSpan? timeout) {
             // a script that never reports back (a syntax error that the platform swallows, a document that never answers) must not leave the caller waiting forever
             var effectiveTimeout = timeout ?? DefaultScriptsExecutionTimeout ?? DefaultSynchronousWaitTimeout;
-            var winner = await Task.WhenAny(scriptTask.Completion.Task, Task.Delay(effectiveTimeout)).ConfigureAwait(false);
-            if (winner != scriptTask.Completion.Task) {
+            try {
+                await scriptTask.Completion.Task.WaitAsync(effectiveTimeout).ConfigureAwait(false);
+            } catch (TimeoutException) {
+                // nobody waits for it anymore: it must not run later (if it was not sent) nor be kept
+                scriptTask.Abandoned = true;
+                lock (pendingScripts) {
+                    runningEvaluations.Remove(scriptTask.Id);
+                }
                 throw new JavascriptException("Timeout", "Script evaluation timed out");
             }
 
