@@ -9,6 +9,11 @@ namespace WebViewControl {
 
     partial class WebView {
 
+        /// <summary>
+        /// The element that has the keyboard focus when the view is focused (used by ReactViewControl, through InternalsVisibleTo).
+        /// </summary>
+        internal IInputElement FocusableElement => host;
+
         public static readonly DependencyProperty AddressProperty = DependencyProperty.Register(nameof(Address), typeof(string), typeof(WebView));
 
         public string Address {

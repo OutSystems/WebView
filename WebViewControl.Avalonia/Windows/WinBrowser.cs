@@ -22,7 +22,6 @@ namespace WebViewControl.Native.Win {
         private readonly WinBrowser browser;
         private readonly CoreWebView2WebResourceRequestedEventArgs args;
         private readonly CoreWebView2Deferral deferral;
-        private int completed;
 
         public WinResourceRequest(WinBrowser browser, CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, NameValueCollection headers) {
             this.browser = browser;
@@ -52,25 +51,13 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        public override void Complete(ResourceResponse response) {
-            if (Interlocked.Exchange(ref completed, 1) != 0) {
-                return;
-            }
+        protected override void Send(ResourceResponse response, byte[] content) =>
+            browser.SendResponse(args, deferral, Url, response, content, Headers?["Origin"]);
 
-            // read the content in the caller thread, it can be slow
-            byte[] content = Array.Empty<byte>();
-            try {
-                if (response != null) {
-                    content = response.ReadContent();
-                }
-            } catch (Exception e) {
-                browser.ReportError(e);
-                response = null;
-            }
+        protected override void ReportError(Exception exception) => browser.ReportError(exception);
 
-            // once the browser is disposed the deferral is gone with the core: it must not be touched (the caller is not in the UI thread)
-            browser.RunOnUIThread(() => browser.SendResponse(args, deferral, Url, response, content));
-        }
+        // once the browser is disposed the deferral is gone with the core: it must not be touched (the caller is not in the UI thread)
+        protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
     }
 
     /// <summary>
@@ -131,7 +118,7 @@ namespace WebViewControl.Native.Win {
         // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
         private static readonly Dictionary<EnvironmentKey, Task<CoreWebView2Environment>> environmentTasks = new Dictionary<EnvironmentKey, Task<CoreWebView2Environment>>();
 
-        private readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
+        internal readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
 
         // true when this view was created in the environment of the views that ignore the certificate errors
         private bool ignoreCertificateErrors;
@@ -169,7 +156,6 @@ namespace WebViewControl.Native.Win {
         private bool allowDeveloperTools;
         private double zoomFactor = 1.0;
         private bool isLoading;
-        private bool isBackForwardNavigation;
         private string lastTitle;
 
         public WinBrowser(INativeBrowserOwner owner) {
@@ -233,12 +219,28 @@ namespace WebViewControl.Native.Win {
                 owner.OnBrowserInitialized();
             } catch (Exception e) {
                 NativeTrace.Write("creating the web view failed: " + e);
+                // the environment may be the cause (its folder, its process): the next view creates a new one
+                ClearEnvironmentTasks();
+                if (!disposed) {
+                    try {
+                        ReleaseController();
+                    } catch (Exception releaseException) {
+                        NativeTrace.Write("releasing the web view that failed to be created failed: " + releaseException);
+                    }
+                }
                 isCreating = false;
-                ReportError(e is WebView2RuntimeNotFoundException
+                var creationError = e is WebView2RuntimeNotFoundException
                     ? new InvalidOperationException("The WebView2 runtime is not installed. Install the Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2).", e)
                     : e is COMException { HResult: unchecked((int)0x80010106) } // RPC_E_CHANGED_MODE
                         ? new InvalidOperationException("The web views have to be created in a thread that is a single threaded apartment (STA): the UI thread of the application is a multi threaded one.", e)
-                        : e);
+                        : e;
+                ReportError(creationError);
+                // what waits for the web view (awaited scripts) is told why it will not come, instead of waiting for it forever
+                try {
+                    owner.OnBrowserCreationFailed(creationError);
+                } catch (Exception ownerException) {
+                    NativeTrace.Write("the owner failed to handle the creation failure: " + ownerException);
+                }
             }
         }
 
@@ -259,6 +261,13 @@ namespace WebViewControl.Native.Win {
 
         private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) {
             lock (environmentTasks) {
+                // the environments belong to the UI thread that created them (a WebView2 environment is used from its thread): the views of another UI thread
+                // (WPF accepts a new one once the previous is gone) start their own
+                var thread = Environment.CurrentManagedThreadId;
+                if (environmentsThread != thread) {
+                    environmentTasks.Clear();
+                    environmentsThread = thread;
+                }
                 if (!environmentTasks.TryGetValue(key, out var task)) {
                     task = CreateEnvironmentAsync(key);
                     environmentTasks[key] = task;
@@ -274,6 +283,8 @@ namespace WebViewControl.Native.Win {
                 }
             }
         }
+
+        private static int environmentsThread;
 
         private static void ClearEnvironmentTasks() {
             lock (environmentTasks) {
@@ -292,20 +303,23 @@ namespace WebViewControl.Native.Win {
                     TreatAsSecure = true,
                     HasAuthorityComponent = true
                 };
-                registration.AllowedOrigins.Add("*");
+                // the pages of the application schemes only (a page of another origin cannot load their resources)
+                foreach (var allowed in Schemes) {
+                    registration.AllowedOrigins.Add(allowed + "://*");
+                }
                 registrations.Add(registration);
             }
 
             // CustomSchemeRegistrations is null unless the options are created with the list of registrations
             var options = new CoreWebView2EnvironmentOptions(
-                additionalBrowserArguments: BuildBrowserArguments(settings, key),
+                additionalBrowserArguments: BuildBrowserArguments(settings, key, settings.GetRemoteDebuggingPort()),
                 language: null,
                 targetCompatibleBrowserVersion: MinimumRuntimeVersion,
                 allowSingleSignOnUsingOSPrimaryAccount: false,
                 customSchemeRegistrations: registrations);
 
             // the browser process of an environment is tied to its user data folder: the views without web security have their own
-            var folderSuffix = (key.DisableWebSecurity ? NoSecurityFolderSuffix : string.Empty) + (key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty);
+            var folderSuffix = GetFolderSuffix(key);
             string userDataFolder;
             if (settings.PersistCache) {
                 var appName = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? "WebViewControl";
@@ -321,7 +335,8 @@ namespace WebViewControl.Native.Win {
             return CoreWebView2Environment.CreateAsync(browserExecutableFolder: null, userDataFolder, options);
         }
 
-        private static string BuildBrowserArguments(GlobalSettings settings, EnvironmentKey key) {
+        /// <param name="debuggingPort">The port of the remote debugging (CDP) of the plain views, 0 for none (see <see cref="GlobalSettings.GetRemoteDebuggingPort"/>).</param>
+        internal static string BuildBrowserArguments(GlobalSettings settings, EnvironmentKey key, int debuggingPort) {
             var disableWebSecurity = key.DisableWebSecurity;
             // the views are created before they are hosted (preload), the native occlusion calculation would consider them hidden
             var disabledFeatures = new List<string> { "CalculateNativeWinOcclusion" };
@@ -338,7 +353,6 @@ namespace WebViewControl.Native.Win {
             // Remote debugging (CDP), in the builds with REMOTE_DEBUG_SUPPORT, from WEBVIEW_REMOTE_DEBUGGING_PORT. A browser process has one port, and the
             // views with web security disabled or ignoring certificate errors have their own, so each environment takes the next port: the port itself
             // for the plain views, +1 without web security, +2 ignoring certificate errors, +3 both. A "remote-debugging-port" switch of the application wins.
-            var debuggingPort = settings.GetRemoteDebuggingPort();
             if (debuggingPort > 0 && !settings.CommandLineSwitches.Any(item => item.Key.TrimStart('-') == "remote-debugging-port")) {
                 var port = debuggingPort + (key.DisableWebSecurity ? 1 : 0) + (key.IgnoreCertificateErrors ? 2 : 0);
                 NativeTrace.Write($"remote debugging (CDP) of the web views {(key.DisableWebSecurity ? "without web security " : "")}{(key.IgnoreCertificateErrors ? "ignoring certificate errors " : "")}on http://localhost:{port}");
@@ -360,6 +374,13 @@ namespace WebViewControl.Native.Win {
 
         private const string NoSecurityFolderSuffix = "-nosecurity";
         private const string IgnoreCertificatesFolderSuffix = "-nocertcheck";
+
+        /// <summary>The environments have their own user data folder (their own browser process): the suffix tells which.</summary>
+        internal static string GetFolderSuffix(EnvironmentKey key) =>
+            (key.DisableWebSecurity ? NoSecurityFolderSuffix : string.Empty) + (key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty);
+
+        /// <summary>True for the name of a cache folder that was generated by the control (the ones that a previous run can leave behind).</summary>
+        internal static bool IsGeneratedCacheFolderName(string name) => GeneratedCacheFolderName.IsMatch(name);
 
         private static void TryDeleteFolder(string folder, int attempts = 1) {
             for (var attempt = 0; attempt < attempts; attempt++) {
@@ -399,7 +420,7 @@ namespace WebViewControl.Native.Win {
                         return;
                     }
                     foreach (var folder in Directory.EnumerateDirectories(root)) {
-                        if (!GeneratedCacheFolderName.IsMatch(Path.GetFileName(folder)) || string.Equals(Path.GetFullPath(folder), Path.GetFullPath(currentFolder), StringComparison.OrdinalIgnoreCase)) {
+                        if (!IsGeneratedCacheFolderName(Path.GetFileName(folder)) || string.Equals(Path.GetFullPath(folder), Path.GetFullPath(currentFolder), StringComparison.OrdinalIgnoreCase)) {
                             continue;
                         }
                         if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(folder) < TimeSpan.FromMinutes(10) || IsInUse(folder)) {
@@ -619,14 +640,12 @@ namespace WebViewControl.Native.Win {
 
         public void GoBack() {
             if (core != null && core.CanGoBack) {
-                isBackForwardNavigation = true;
                 core.GoBack();
             }
         }
 
         public void GoForward() {
             if (core != null && core.CanGoForward) {
-                isBackForwardNavigation = true;
                 core.GoForward();
             }
         }
@@ -667,6 +686,12 @@ namespace WebViewControl.Native.Win {
         public void Paste() => PerformEditCommand("paste");
 
         public void SelectAll() => PerformEditCommand("selectAll");
+
+        public void Undo() => PerformEditCommand("undo");
+
+        public void Redo() => PerformEditCommand("redo");
+
+        public void Delete() => PerformEditCommand("delete");
 
         private void PerformEditCommand(string command) {
             if (core == null) {
@@ -721,13 +746,19 @@ namespace WebViewControl.Native.Win {
         /// </summary>
         private bool IsTrustedFrame(string source) => BridgeMessageFilter.IsTrustedFrame(source, core?.Source, Schemes);
 
+        private static bool IsBackForward(CoreWebView2NavigationStartingEventArgs e) {
+            try {
+                return e.NavigationKind == CoreWebView2NavigationKind.BackOrForward;
+            } catch (Exception) {
+                return false; // a runtime that does not report it: the navigation is not known to be a history one
+            }
+        }
+
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
             Guard(() => {
                 authenticationAttempts.Clear();
-                var isBackForward = isBackForwardNavigation;
-                isBackForwardNavigation = false;
-
-                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: true, isBackForward)) {
+                // what started it comes with the event (also the history navigations of the page: history.back(), the mouse buttons)
+                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: true, IsBackForward(e))) {
                     e.Cancel = true;
                     return;
                 }
@@ -737,7 +768,7 @@ namespace WebViewControl.Native.Win {
 
         private void OnFrameNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
             Guard(() => {
-                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: false, isBackForward: false)) {
+                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: false, IsBackForward(e))) {
                     e.Cancel = true;
                 }
             });
@@ -899,10 +930,10 @@ namespace WebViewControl.Native.Win {
             }, () => deferral.Complete());
         }
 
-        internal void SendResponse(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, ResourceResponse response, byte[] content) {
+        internal void SendResponse(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, ResourceResponse response, byte[] content, string requestOrigin) {
             try {
                 var status = response?.StatusCode ?? 404;
-                var headers = NativeResponseHeaders.Build(response, status, content.Length);
+                var headers = NativeResponseHeaders.Build(response, status, content.Length, requestOrigin);
 
                 var headersText = new StringBuilder();
                 foreach (var key in headers.AllKeys) {
@@ -964,13 +995,11 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        public void Dispose() {
-            if (disposed) {
-                return;
-            }
-            disposed = true;
-            isInitialized = false;
-
+        /// <summary>
+        /// Unsubscribes from the web view and closes its controller (and so its browser process and window): when the view is disposed, and when
+        /// its creation failed half way, so that the next attempt does not start another one on top of it.
+        /// </summary>
+        private void ReleaseController() {
             if (core != null) {
                 core.WebResourceRequested -= OnWebResourceRequested;
                 core.NavigationStarting -= OnNavigationStarting;
@@ -993,6 +1022,16 @@ namespace WebViewControl.Native.Win {
                 controller.Close();
                 controller = null;
             }
+        }
+
+        public void Dispose() {
+            if (disposed) {
+                return;
+            }
+            disposed = true;
+            isInitialized = false;
+
+            ReleaseController();
 
             if (hostWindow != IntPtr.Zero) {
                 Win32.DestroyWindow(hostWindow);

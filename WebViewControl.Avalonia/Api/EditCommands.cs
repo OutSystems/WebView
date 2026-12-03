@@ -54,13 +54,13 @@ namespace WebViewControl {
                         browser.SelectAll();
                         break;
                     case EditCommand.Undo:
-                        ExecuteScript("document.execCommand('undo')");
+                        browser.Undo();
                         break;
                     case EditCommand.Redo:
-                        ExecuteScript("document.execCommand('redo')");
+                        browser.Redo();
                         break;
                     case EditCommand.Delete:
-                        ExecuteScript("document.execCommand('delete')");
+                        browser.Delete();
                         break;
                 }
             });

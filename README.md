@@ -14,6 +14,8 @@ WebView lets you embed web content in .NET apps without bundling a browser: it u
 | macOS   | WKWebView   | 🔘  | ✔️     | ✔️        | ❌  |
 | Linux   | -           | ❌  | ❌    | ❌       | ❌  |
 
+Linux was supported by the CEF based controls and is not anymore (the operating system has no web view that the control can use there): this is a breaking change.
+
 ✔️ Supported and verified | 🔘 Implemented, not yet verified at runtime (Windows, WPF and x64 Macs were compiled but never run) | ❌ Not supported
 
 Windows requires the Evergreen [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2) (preinstalled on Windows 11).
@@ -47,6 +49,8 @@ See the [Sample](SampleWebView.Avalonia) project for an example web browser buil
 - [Avalonia FuncUI Support](https://github.com/WhiteBlackGoose/MoreFuncUI#morefuncuiwebview).
 
 ## Versioning
+The version is `<major>.<minor>.<patch>`. Before the web views of the operating system replaced CEF, the minor version was the version of CEF (and a new feature
+increased the major one): there is no CEF version anymore, so the rules are now the usual ones. \
 Whenever you fix a bug, please increase the patch version. \
 Whenever you bring a new feature, please increase the minor version. \
 The major version only changes with breaking changes.

@@ -19,12 +19,19 @@
     <Optimize>true</Optimize>
   </PropertyGroup>
 
+  <!-- Remote debugging (CDP) of the WebView2 browser: WEBVIEW_REMOTE_DEBUGGING_PORT is only read by this configuration (see GlobalSettings.GetRemoteDebuggingPort) -->
+  <PropertyGroup Condition="'$(Configuration)' == 'ReleaseAvaloniaRemoteDebugSupport'">
+    <DefineConstants>$(DefineConstants);REMOTE_DEBUG_SUPPORT</DefineConstants>
+    <PackageId>WebViewControl-WPF-RemoteDebugSupport$(PackageSuffix)</PackageId>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
   <!-- Everything that does not depend on the UI framework or on macOS is shared with the Avalonia project (see Native/UIThread.cs for the UI thread abstraction) -->
   <ItemGroup>
     <Compile Include="..\WebViewControl.Avalonia\**\*.cs" LinkBase="Shared"
              Exclude="..\WebViewControl.Avalonia\bin\**;..\WebViewControl.Avalonia\obj\**;..\WebViewControl.Avalonia\Properties\**;..\WebViewControl.Avalonia\Mac\**;
                       ..\WebViewControl.Avalonia\BaseControl.cs;..\WebViewControl.Avalonia\WebView.Avalonia.cs;..\WebViewControl.Avalonia\ResourcesManager.Avalonia.cs;
-                      ..\WebViewControl.Avalonia\Native\NativeBrowserHost.cs" />
+                      ..\WebViewControl.Avalonia\Native\NativeBrowserHost.cs;..\WebViewControl.Avalonia\Native\NativeBrowserFactory.Avalonia.cs" />
     <EmbeddedResource Include="..\WebViewControl.Avalonia\Resources\NativeBridge.js" LogicalName="WebViewControl.Native.NativeBridge.js" Link="Shared\Resources\NativeBridge.js" />
   </ItemGroup>
 

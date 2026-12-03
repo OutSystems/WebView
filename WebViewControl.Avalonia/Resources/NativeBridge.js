@@ -1,7 +1,7 @@
 // Native <-> javascript bridge for the native web views (WKWebView / WebView2).
 //
 // Injected in every frame of every document before any page script runs (the bridge itself only runs in the top frame). It provides the contract
-// that the pages of the application expect (the same that the CefGlue based control provided, hence the cefglue name):
+// that the pages of the application expect (the global is named cefglue because the pages of the application call it by that name):
 //   - cefglue.checkObjectBound(name): binds a registered .NET object, available afterwards as window[name]
 //   - window[name].method(...args): calls the .NET method, returns a promise with the result
 // and runs scripts sent by the native side, reporting results/errors back.
@@ -249,6 +249,7 @@
 
     var MESSAGE = "__rvFrameFlags";
     var ASK = "__rvFrameFlagsAsk";
+    var COMMAND = "__rvEditCommand";
     var flags = { keyboard: false, contextMenu: false, fileDialogs: false };
 
     function forward() {
@@ -271,7 +272,26 @@
         forward();
     }
 
-    window.__rvFrameFlags = { set: set };
+    // Runs an editing command (undo, redo, delete...) in the frame that has the focus: a script of the native side only runs in the main
+    // frame, and document.execCommand acts on the selection of the document it is called on, not on one inside a child frame.
+    function execCommand(name) {
+        var active = document.activeElement;
+        if (active && active.tagName === "IFRAME" && active.contentWindow) {
+            try {
+                active.contentWindow.postMessage({ t: COMMAND, name: name }, "*");
+                return;
+            } catch (e) {
+                // fall through to this document
+            }
+        }
+        try {
+            document.execCommand(name);
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    window.__rvFrameFlags = { set: set, execCommand: execCommand };
 
     var isTop = true;
     try {
@@ -288,6 +308,10 @@
         if (data.t === MESSAGE) {
             if (!isTop && e.source === window.parent) {
                 set(data.flags);
+            }
+        } else if (data.t === COMMAND) {
+            if (!isTop && e.source === window.parent && typeof data.name === "string") {
+                execCommand(data.name);
             }
         } else if (data.t === ASK && e.source && e.source !== window) {
             try {
@@ -569,7 +593,7 @@
     // ---- uncaught errors ---------------------------------------------------------------------------------------
 
     // Browsers dispatch this as an error event, but it is only a notice (the observer could not deliver every notification in the same frame,
-    // it will in the next one) and it is not an exception. Chromium (cef) did not report it as one, and it repeats on every frame while it lasts.
+    // it will in the next one) and it is not an exception. It repeats on every frame while it lasts.
     var benignErrorMessage = /^ResizeObserver loop (limit exceeded|completed with undelivered notifications)/;
 
     window.addEventListener("error", function (e) {

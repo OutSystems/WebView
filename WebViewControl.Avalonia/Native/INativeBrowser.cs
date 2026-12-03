@@ -66,10 +66,40 @@ namespace WebViewControl.Native {
         /// </summary>
         public ResourceType ResourceType { get; protected set; }
 
+        private int completed;
+
         /// <summary>
-        /// Completes the request. A null response completes the request with a 404.
+        /// Completes the request, once whatever the handler of the application does. A null response completes the request with a 404.
+        /// The content is read in the calling thread (it can be slow), and sent in the UI thread.
         /// </summary>
-        public abstract void Complete(ResourceResponse response);
+        public void Complete(ResourceResponse response) {
+            if (System.Threading.Interlocked.Exchange(ref completed, 1) != 0) {
+                return;
+            }
+
+            byte[] content = Array.Empty<byte>();
+            try {
+                if (response != null) {
+                    content = response.ReadContent();
+                }
+            } catch (Exception e) {
+                ReportError(e);
+                response = null;
+            }
+
+            RunOnUIThread(() => Send(response, content));
+        }
+
+        /// <summary>
+        /// Sends the response to the native web view, in the UI thread. Never called once the browser is disposed.
+        /// </summary>
+        protected abstract void Send(ResourceResponse response, byte[] content);
+
+        /// <summary>Reports an error to the owner of the browser.</summary>
+        protected abstract void ReportError(Exception exception);
+
+        /// <summary>Runs the action in the UI thread, unless the browser is already disposed (the native objects are gone then).</summary>
+        protected abstract void RunOnUIThread(Action action);
     }
 
     /// <summary>
@@ -123,6 +153,11 @@ namespace WebViewControl.Native {
         /// The native web view was created (and <see cref="INativeBrowser.IsCreated"/> is now true).
         /// </summary>
         void OnBrowserInitialized();
+        /// <summary>
+        /// The native web view could not be created (asynchronous creation only: when it is synchronous, the failure is thrown to the caller).
+        /// What waits for it, like the awaited scripts, has to fail with this error.
+        /// </summary>
+        void OnBrowserCreationFailed(Exception exception);
         void OnError(Exception exception);
 
         /// <summary>
@@ -211,5 +246,11 @@ namespace WebViewControl.Native {
         void Copy();
         void Paste();
         void SelectAll();
+        /// <summary>
+        /// Undo, redo and delete of the focused editable, in whatever frame it is (unlike a script, which only runs in the main frame).
+        /// </summary>
+        void Undo();
+        void Redo();
+        void Delete();
     }
 }

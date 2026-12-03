@@ -72,8 +72,8 @@ namespace Tests.WebView {
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
                 // the html is served from the local scheme of the web view (the cef based one reported about:blank)
-                StringAssert.StartsWith("   at bar in ", stack.ElementAt(0));
-                StringAssert.StartsWith("   at foo in ", stack.ElementAt(1));
+                StringAssert.IsMatch(@"^   at bar in (embedded|custom|local)://\S+:line \d+", stack.ElementAt(0));
+                StringAssert.IsMatch(@"^   at foo in (embedded|custom|local)://\S+:line \d+", stack.ElementAt(1));
             });
         }
 
@@ -109,6 +109,31 @@ namespace Tests.WebView {
                 var exception = await Assertions.AssertThrows<JavascriptException>(
                     async() => await TargetView.EvaluateScript<int>("var start = new Date().getTime(); while((new Date().getTime() - start) < 150);", timeout: TimeSpan.FromMilliseconds(50)));
                 StringAssert.Contains("Timeout", exception.Message);
+            });
+        }
+
+        [Test(Description = "A script that does not parse fails its own call and does not take the scripts sent with it down")]
+        public async Task SyntaxErrorFailsOnlyItsOwnEvaluation() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.syntaxNeighbour = 1;");
+                var broken = TargetView.EvaluateScript<int>("return (", timeout: TimeSpan.FromSeconds(5));
+                var healthy = TargetView.EvaluateScript<int>("return window.syntaxNeighbour + 1", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(2, await healthy);
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await broken);
+                Assert.IsNotNull(exception);
+            });
+        }
+
+        [Test(Description = "An evaluation that is in flight when the page is replaced fails: a default value would look like a result")]
+        public async Task EvaluationInFlightDuringANavigationFails() {
+            await Run(async () => {
+                var evaluation = TargetView.EvaluateScript<bool>("return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                await Task.Delay(300); // sent to the page and waiting there
+
+                await Load("<html><body>another page</body></html>");
+
+                await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
             });
         }
 
@@ -163,9 +188,8 @@ namespace Tests.WebView {
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
                     // the html is served from the local scheme of the web view (the cef based one reported about:blank)
-                    StringAssert.StartsWith("   at foo in ", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.Contains(":line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.StartsWith("   at <anonymous> in ", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    StringAssert.IsMatch(@"^   at foo in (embedded|custom|local)://\S+:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    StringAssert.IsMatch(@"^   at <anonymous> in (embedded|custom|local)://\S+:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);

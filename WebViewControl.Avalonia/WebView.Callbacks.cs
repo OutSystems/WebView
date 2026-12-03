@@ -248,6 +248,10 @@ namespace WebViewControl {
             ForwardUnhandledAsyncException(exception);
         }
 
+        void INativeBrowserOwner.OnBrowserCreationFailed(Exception exception) {
+            RunInUI(() => FailPendingWork(exception));
+        }
+
         bool INativeBrowserOwner.OnAuthenticationRequested(bool isProxy, string host, int port, string realm, out string userName, out string password) {
             // the proxy authentication is provided to every authentication request
             var credentials = ProxyAuthentication;

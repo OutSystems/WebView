@@ -63,7 +63,7 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Not used by the native web views (kept for compatibility with the CefGlue based control).
+        /// Has no effect: the native web views have no such setting. Kept so existing code compiles.
         /// </summary>
         public bool EnableErrorLogOnly {
             get => enableErrorLogOnly;
@@ -82,7 +82,7 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Not used by the native web views (kept for compatibility with the CefGlue based control). See WEBVIEW_NATIVE_TRACE for diagnostics.
+        /// Has no effect: the native web views have no log file. Kept so existing code compiles. See the WEBVIEW_NATIVE_TRACE environment variable for diagnostics.
         /// </summary>
         public string LogFile {
             get => logFile;
@@ -93,7 +93,7 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Not used by the native web views (kept for compatibility with the CefGlue based control, which could render off-screen).
+        /// Has no effect: the native web views always render on screen. Kept so existing code compiles.
         /// </summary>
         public bool OsrEnabled {
             get => osrEnabled;

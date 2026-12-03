@@ -6,7 +6,7 @@
 # (build 4370) <-> runtime 158.0.4370.45. When the package is updated, update $RuntimeVersion and the urls below (the links are in the
 # "Fixed Version" section of https://developer.microsoft.com/microsoft-edge/webview2/).
 #
-# Usage (a PowerShell step of the pipeline, before the tests):  ./scripts/install-webview2-runtime.ps1
+# Usage (a PowerShell step of the pipeline, before the tests):  ./tests/Tests.WebView/scripts/install-webview2-runtime.ps1
 # Optional:  -Destination <folder>  where the runtime is extracted (put it in the pipeline cache, keyed on this script, to skip the 300 MB download)
 param(
     [string] $Destination = $(if ($env:AGENT_TOOLSDIRECTORY) { Join-Path $env:AGENT_TOOLSDIRECTORY 'webview2-runtime' } else { Join-Path $env:TEMP 'webview2-runtime' })

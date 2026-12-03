@@ -432,8 +432,8 @@ namespace WebViewControl {
             Interlocked.Increment(ref documentGeneration);
             pendingBinds.Clear();
 
-            // the scripts that were running on the previous document will not complete
-            AbortRunningEvaluations();
+            // the scripts that were running on the previous document will not complete: the callers are told, a default value would look like a result
+            AbortRunningEvaluations(new JavascriptException("ContextReleased", "The page was navigated away or its process ended while the script was running"));
 
             ExecuteWithAsyncErrorHandling(() => JavascriptContextReleased?.Invoke(string.Empty));
         }
@@ -454,14 +454,37 @@ namespace WebViewControl {
             });
         }
 
-        private void AbortRunningEvaluations() {
+        /// <param name="error">Why the evaluations do not complete. Null when the view is being disposed: nothing is waiting for them then, they complete with the default value.</param>
+        private void AbortRunningEvaluations(Exception error = null) {
             ScriptTask[] running;
             lock (pendingScripts) {
                 running = runningEvaluations.Values.ToArray();
                 runningEvaluations.Clear();
             }
             foreach (var task in running) {
-                task.Completion.TrySetResult(null);
+                if (error != null) {
+                    task.Completion.TrySetException(error);
+                } else {
+                    task.Completion.TrySetResult(null);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The native web view could not be created: the scripts that wait for it fail with the reason, instead of waiting forever.
+        /// </summary>
+        private void FailPendingWork(Exception error) {
+            ScriptTask[] pending;
+            lock (pendingScripts) {
+                pending = pendingScripts.ToArray();
+                pendingScripts.Clear();
+            }
+            foreach (var task in pending) {
+                task.Completion?.TrySetException(error);
+            }
+            AbortRunningEvaluations(error);
+            lock (SyncRoot) {
+                pendingInitialization = null;
             }
         }
 
@@ -503,6 +526,9 @@ namespace WebViewControl {
         /// </summary>
         private void FlushScripts() {
             var batch = new StringBuilder();
+            // an evaluation is sent on its own: a syntax error is raised when the source is parsed, where no try/catch can reach it, and takes
+            // the whole batch with it (the awaited call would never complete). Fire-and-forget scripts are still sent together.
+            List<string> evaluations = null;
 
             lock (pendingScripts) {
                 flushScheduled = false;
@@ -518,13 +544,18 @@ namespace WebViewControl {
                     } else {
                         var id = nextEvaluationId++;
                         runningEvaluations.Add(id, task);
-                        batch.AppendLine(WrapScriptToEvaluate(id, task));
+                        (evaluations ??= new List<string>()).Add(WrapScriptToEvaluate(id, task));
                     }
                 }
             }
 
             if (batch.Length > 0) {
                 browser.RunScript(batch.ToString());
+            }
+            if (evaluations != null) {
+                foreach (var evaluation in evaluations) {
+                    browser.RunScript(evaluation);
+                }
             }
         }
 
@@ -550,12 +581,12 @@ namespace WebViewControl {
             }
         }
 
-        private static async Task<T> AwaitEvaluation<T>(ScriptTask scriptTask, TimeSpan? timeout) {
-            if (timeout.HasValue) {
-                var winner = await Task.WhenAny(scriptTask.Completion.Task, Task.Delay(timeout.Value)).ConfigureAwait(false);
-                if (winner != scriptTask.Completion.Task) {
-                    throw new JavascriptException("Timeout", "Script evaluation timed out");
-                }
+        private async Task<T> AwaitEvaluation<T>(ScriptTask scriptTask, TimeSpan? timeout) {
+            // a script that never reports back (a syntax error that the platform swallows, a document that never answers) must not leave the caller waiting forever
+            var effectiveTimeout = timeout ?? DefaultScriptsExecutionTimeout ?? DefaultSynchronousWaitTimeout;
+            var winner = await Task.WhenAny(scriptTask.Completion.Task, Task.Delay(effectiveTimeout)).ConfigureAwait(false);
+            if (winner != scriptTask.Completion.Task) {
+                throw new JavascriptException("Timeout", "Script evaluation timed out");
             }
 
             var resultJson = await scriptTask.Completion.Task.ConfigureAwait(false);

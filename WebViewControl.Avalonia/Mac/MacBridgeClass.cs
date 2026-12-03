@@ -324,10 +324,14 @@ namespace WebViewControl.Native.Mac {
                     if (!answered.TryEnter()) {
                         return;
                     }
+                    // WebKit expects its completion handler to be called, also when the web view is gone: the dialog is dismissed then
                     browser.RunOnUIThread(() => {
                         CompleteDialog(kind, handler, accepted, value);
                         Block_release(handler);
-                    }, onSkipped: () => Block_release(handler)); // (the web view is gone: nothing is left to answer)
+                    }, onSkipped: () => {
+                        CompleteDialog(kind, handler, false, null);
+                        Block_release(handler);
+                    });
                 });
             });
 
@@ -335,6 +339,14 @@ namespace WebViewControl.Native.Mac {
                 // no one is interested in the dialog, dismiss it
                 CompleteDialog(kind, handler, false, null);
                 Block_release(handler);
+            } else if (handled) {
+                // an owner that never answers must not leave the block uncalled when the view is disposed
+                browser.TrackDialog(() => {
+                    if (answered.TryEnter()) {
+                        CompleteDialog(kind, handler, false, null);
+                        Block_release(handler);
+                    }
+                });
             }
         }
 

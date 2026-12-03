@@ -14,7 +14,6 @@ namespace WebViewControl.Native.Mac {
     internal sealed class MacResourceRequest : ResourceRequest {
 
         private readonly MacBrowser browser;
-        private int completed;
 
         public MacResourceRequest(MacBrowser browser, IntPtr task, string url, string method, NameValueCollection headers) {
             this.browser = browser;
@@ -56,24 +55,11 @@ namespace WebViewControl.Native.Mac {
         /// </summary>
         public bool Stopped { get; set; }
 
-        public override void Complete(ResourceResponse response) {
-            if (Interlocked.Exchange(ref completed, 1) != 0) {
-                return;
-            }
+        protected override void Send(ResourceResponse response, byte[] content) => browser.SendSchemeTaskResponse(this, response, content);
 
-            // read the content in the caller thread, it can be slow
-            byte[] content = Array.Empty<byte>();
-            try {
-                if (response != null) {
-                    content = response.ReadContent();
-                }
-            } catch (Exception e) {
-                browser.ReportError(e);
-                response = null;
-            }
+        protected override void ReportError(Exception exception) => browser.ReportError(exception);
 
-            browser.RunOnUIThread(() => browser.SendSchemeTaskResponse(this, response, content));
-        }
+        protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
     }
 
     internal sealed class MacBrowser : INativeBrowser {
@@ -558,6 +544,13 @@ namespace WebViewControl.Native.Mac {
 
         public void SelectAll() => PerformAction("selectAll:", "selectAll");
 
+        // the responder chain of the web view reaches the focused frame; without those actions the page is asked to do it (in every frame, see PerformEditInFocusedFrame)
+        public void Undo() => PerformAction("undo:", "undo");
+
+        public void Redo() => PerformAction("redo:", "redo");
+
+        public void Delete() => PerformAction("delete:", "delete");
+
         private void PerformAction(string selector, string editCommand) {
             if (webView == IntPtr.Zero) {
                 return;
@@ -565,7 +558,8 @@ namespace WebViewControl.Native.Mac {
             if (RespondsTo(webView, selector)) {
                 Send(webView, Sel(selector), IntPtr.Zero);
             } else {
-                RunScript($"document.execCommand('{editCommand}')");
+                // the command runs in the frame that has the focus (the view of ReactView is an iframe): the main frame hands it down
+                RunScript($"window.__rvFrameFlags && window.__rvFrameFlags.execCommand('{editCommand}')");
             }
         }
 
@@ -711,7 +705,7 @@ namespace WebViewControl.Native.Mac {
             var task = request.Task;
             try {
                 var status = response?.StatusCode ?? 404;
-                var headers = NativeResponseHeaders.Build(response, status, content.Length);
+                var headers = NativeResponseHeaders.Build(response, status, content.Length, request.Headers?["Origin"]);
 
                 NativeTrace.Write($"resource response: {status} {headers["Content-Type"]} {content.Length} bytes {request.Url}");
 
@@ -772,11 +766,29 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
+        // the JavaScript dialogs that the owner holds without having answered: dismissed when the view is disposed
+        private readonly List<Action> openDialogs = new List<Action>();
+
+        internal void TrackDialog(Action dismiss) {
+            lock (openDialogs) {
+                openDialogs.Add(dismiss);
+            }
+        }
+
         public void Dispose() {
             if (disposed) {
                 return;
             }
             disposed = true;
+
+            Action[] dialogs;
+            lock (openDialogs) {
+                dialogs = openDialogs.ToArray();
+                openDialogs.Clear();
+            }
+            foreach (var dismiss in dialogs) {
+                Guard(dismiss);
+            }
 
             if (webView != IntPtr.Zero) {
                 Send(webView, Sel("stopLoading"));

@@ -1,22 +1,32 @@
 using System;
 using System.Runtime.InteropServices;
-#if !WPF
-using WebViewControl.Native.Mac;
-#endif
 #if WEBVIEW2
 using WebViewControl.Native.Win;
 #endif
 
 namespace WebViewControl.Native {
 
-    internal static class NativeBrowserFactory {
+    /// <summary>
+    /// Creates the native web view of the operating system. The backends that exist depend on the UI framework (the WPF control has no macOS
+    /// one): each project says which in its own <c>NativeBrowserFactory.Platform.cs</c>.
+    /// </summary>
+    internal static partial class NativeBrowserFactory {
+
+        /// <summary>The backend of the operating system that only some UI frameworks have (macOS), or null.</summary>
+        static partial void CreatePlatformBrowser(INativeBrowserOwner owner, ref INativeBrowser browser);
+
+        /// <summary>The version of the web view runtime of the operating system that only some UI frameworks have (macOS), or null.</summary>
+        static partial void GetPlatformRuntimeVersion(ref string version);
+
+        /// <summary>Runs a slice of the event loop of the operating system that only some UI frameworks have (macOS). True when it did.</summary>
+        static partial void ProcessPlatformEvents(int milliseconds, ref bool processed);
 
         public static INativeBrowser Create(INativeBrowserOwner owner) {
-#if !WPF
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-                return new MacBrowser(owner);
+            INativeBrowser browser = null;
+            CreatePlatformBrowser(owner, ref browser);
+            if (browser != null) {
+                return browser;
             }
-#endif
 #if WEBVIEW2
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                 return new WinBrowser(owner);
@@ -31,11 +41,11 @@ namespace WebViewControl.Native {
         /// </summary>
         public static string GetRuntimeVersion() {
             try {
-#if !WPF
-                if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-                    return MacBrowser.GetRuntimeVersion();
+                string version = null;
+                GetPlatformRuntimeVersion(ref version);
+                if (version != null) {
+                    return version;
                 }
-#endif
 #if WEBVIEW2
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                     return WinBrowser.GetRuntimeVersion();
@@ -51,12 +61,11 @@ namespace WebViewControl.Native {
         /// Runs a slice of the application's event loop, see <see cref="WebView.WaitForResult{T}"/>.
         /// </summary>
         public static void ProcessEvents(int milliseconds) {
-#if !WPF
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-                MacEventLoop.ProcessEvents(milliseconds);
+            var processed = false;
+            ProcessPlatformEvents(milliseconds, ref processed);
+            if (processed) {
                 return;
             }
-#endif
 #if WEBVIEW2
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                 WinEventLoop.ProcessEvents(milliseconds);

@@ -348,16 +348,16 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Creates the underlying native web view, if it was not created yet. The native view is created when the control is
-        /// attached to a window, preloading can be used to create it before that happens.
-        /// </summary>
-        /// <summary>
         /// Creates the native web view ahead of time, with an initial size (ReactViewControl, which has access to the internals, preloads its views with it).
         /// </summary>
         internal void InitializeBrowser(int initialWidth, int initialHeight) {
             EnsureBrowserCreated(initialWidth, initialHeight);
         }
 
+        /// <summary>
+        /// Creates the underlying native web view, if it was not created yet. The native view is created when the control is
+        /// attached to a window, preloading can be used to create it before that happens.
+        /// </summary>
         internal void EnsureBrowserCreated(int width, int height) {
             if (isDisposing || browser.IsCreated) {
                 return;
@@ -371,6 +371,10 @@ namespace WebViewControl {
         }
 
         private void RunPendingInitialization() {
+            if (isDisposing) {
+                return; // the queued actions (a navigation, the zoom...) are for a view that is not wanted anymore
+            }
+
             Action pending;
             lock (SyncRoot) {
                 pending = pendingInitialization;

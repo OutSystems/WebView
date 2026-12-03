@@ -65,9 +65,11 @@ Things that behave differently or are not available (yet):
   and is `Unknown` otherwise.
 * JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
 * Keyboard events go directly to the native view (they do not pass through Avalonia). `ReactView` discards them inside the page while disabled.
-* `GlobalSettings`: `OsrEnabled`, `LogFile`, `EnableErrorLogOnly` and the command line switches are accepted but ignored. `CachePath` is ignored (WKWebView controls
-  its storage location); with `PersistCache = false` a non persistent store shared by all the views is used.
-* `Settings.UserAgent`, `BackgroundColor` and `EnableVideoAutoplay` are applied on a best-effort basis (not covered by checks); `ZoomPercentage` maps to `WKWebView.pageZoom`.
+* `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` are accepted but ignored on every OS. On macOS the command line switches and `CachePath` are ignored too (WKWebView controls
+  its storage location; with `PersistCache = false` a non persistent store shared by all the views is used); on Windows the switches are passed to the browser process and `CachePath` is the user data folder (see below).
+* `Settings.UserAgent` and `EnableVideoAutoplay` are applied on a best-effort basis (not covered by checks); `ZoomPercentage` maps to `WKWebView.pageZoom` on macOS.
+  `BackgroundColor` is what a view shows until its page paints its first frame: on macOS a view with another color than white does not draw its own white background and its host is painted with
+  the color found around it, on Windows it is the `DefaultBackgroundColor` of WebView2 and the color of the host window (see `Native/NativeBackground.cs`).
 * Content is Safari's WebKit instead of Chromium: expect (rare) rendering/CSS/JS differences, and that the engine version follows the operating system.
 
 ## Developer tools
@@ -84,8 +86,8 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 
 ## Remote debugging (CDP, Windows only)
 
-The `WebViewControl-Avalonia-RemoteDebugSupport` package (configuration `ReleaseAvaloniaRemoteDebugSupport`, which defines `REMOTE_DEBUG_SUPPORT`) reads the
-`WEBVIEW_REMOTE_DEBUGGING_PORT` environment variable and passes `--remote-debugging-port` to WebView2, so a Chrome DevTools Protocol client (Edge, Chrome, the Chrome debugger adapter...) can attach
+The `WebViewControl-Avalonia-RemoteDebugSupport` and `WebViewControl-WPF-RemoteDebugSupport` packages (configuration `ReleaseAvaloniaRemoteDebugSupport`, which defines `REMOTE_DEBUG_SUPPORT`) read the
+`WEBVIEW_REMOTE_DEBUGGING_PORT` environment variable and pass `--remote-debugging-port` to WebView2, so a Chrome DevTools Protocol client (Edge, Chrome, the Chrome debugger adapter...) can attach
 at `http://localhost:<port>`. Every browser process has its own port, and the views with web security disabled (`IsSecurityDisabled`, which ReactView sets on every view) or ignoring certificate
 errors get their own browser process: the port is used as is for the plain views, +1 without web security, +2 ignoring certificate errors and +3 for both (the `WEBVIEW_NATIVE_TRACE=1` trace prints the
 port of each one). A `remote-debugging-port` switch added with `GlobalSettings.AddCommandLineSwitch` takes precedence. Not available on macOS: WKWebView has no CDP (use Safari's Web Inspector).
