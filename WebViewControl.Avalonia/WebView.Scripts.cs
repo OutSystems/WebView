@@ -586,12 +586,20 @@ namespace WebViewControl {
             task.Completion.TrySetException(exception);
         }
 
+        // The script is compiled apart (indirect eval) instead of being pasted in the text sent to the page, for two reasons:
+        //  - a syntax error is then raised where the try/catch below reaches it, and is reported through the bridge with its own message
+        //    (the platforms do not all tell the caller that a script could not be parsed, the call would end in a timeout);
+        //  - the sourceURL gives the functions of the script the url of the page in the stack traces, instead of <anonymous> (v8).
+        // The script is placed in the first line, so that the line numbers of the stack are the ones of the script.
+        private static string CompileScript(string script) =>
+            "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+
         private static string WrapScriptToExecute(ScriptTask task) =>
-            "(function(){try{" + task.Script + Environment.NewLine + "}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
+            "(function(){try{" + CompileScript(task.Script) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
         // the script is the body of a function, so it can return a value (that can also be a promise)
         private static string WrapScriptToEvaluate(int id, ScriptTask task) =>
-            "(function(){try{var r=(function(){" + task.Script + Environment.NewLine + "}).call(window);" +
+            "(function(){try{var r=" + CompileScript(task.Script) + ".call(window);" +
             "Promise.resolve(r).then(function(v){window.__rv.reply(" + id + ",v)},function(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")})" +
             "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
