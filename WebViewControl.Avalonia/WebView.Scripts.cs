@@ -1,0 +1,790 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using WebViewControl.Native;
+
+namespace WebViewControl {
+
+    partial class WebView {
+
+        private sealed class ScriptTask {
+
+            public ScriptTask(string script, string functionName, bool awaitResult) {
+                Script = script;
+                FunctionName = functionName;
+                if (awaitResult) {
+                    Completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+            }
+
+            public string Script { get; }
+
+            /// <summary>
+            /// Set when the caller stopped waiting (timeout): the script is not sent if it was not yet, and its result is not wanted.
+            /// </summary>
+            public volatile bool Abandoned;
+
+            /// <summary>
+            /// The id the evaluation runs with, 0 while it was not sent.
+            /// </summary>
+            public int Id;
+
+            /// <summary>
+            /// We store the function name apart from the script and use it later in the exception details
+            /// this prevents any params to be shown in the message because they can contain sensitive information
+            /// </summary>
+            public string FunctionName { get; }
+
+            /// <summary>
+            /// Null when the result of the script is not awaited.
+            /// </summary>
+            public TaskCompletionSource<string> Completion { get; }
+        }
+
+        // scripts wait until the javascript context of the document exists. Both collections are guarded by the pendingScripts lock.
+        private readonly Queue<ScriptTask> pendingScripts = new Queue<ScriptTask>();
+        private readonly Dictionary<int, ScriptTask> runningEvaluations = new Dictionary<int, ScriptTask>();
+        private int nextEvaluationId = 1;
+        private bool flushScheduled;
+
+        // true when the javascript context of the current document is available. Only accessed in the UI thread.
+        private bool contextReady;
+
+        private readonly Dictionary<string, NativeObject> nativeObjects = new Dictionary<string, NativeObject>();
+        private readonly HashSet<string> pendingBinds = new HashSet<string>();
+
+        private static readonly TimeSpan DefaultSynchronousWaitTimeout = TimeSpan.FromSeconds(60);
+
+        // ---- native objects ------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Registers an object with the specified name in the window context of the browser
+        /// </summary>
+        /// <param name="name">Name of the object that will be available on the JS window context.</param>
+        /// <param name="objectToBind">.Net object instance that will be bound to the JS proxy object.</param>
+        /// <param name="interceptCall">Optional method that allows intercepting every call.</param>
+        /// <returns>True if the object was registered or false if the object was already registered before</returns>
+        public bool RegisterJavascriptObject(string name, object objectToBind, Func<Func<object>, object> interceptCall = null) {
+            if (interceptCall == null) {
+                interceptCall = target => target();
+            }
+            return InnerRegisterJavascriptObject(name, objectToBind, interceptCall);
+        }
+
+        /// <summary>
+        /// Registers an object with the specified name in the window context of the browser.
+        /// Use this overload with async interceptor methods.
+        /// </summary>
+        /// <param name="name">Name of the object that will be available on the JS window context.</param>
+        /// <param name="objectToBind">.Net object instance that will be bound to the JS proxy object.</param>
+        /// <param name="interceptCall">Async method that allows intercepting every call.</param>
+        /// <returns>True if the object was registered or false if the object was already registered before</returns>
+        public bool RegisterJavascriptObject(string name, object objectToBind, Func<Func<object>, Task<object>> interceptCall) {
+            return InnerRegisterJavascriptObject(name, objectToBind, target => interceptCall(target));
+        }
+
+        private bool InnerRegisterJavascriptObject(string name, object objectToBind, Func<Func<object>, object> interceptCall) {
+            var nativeObject = new NativeObject(name, objectToBind, TrackPendingCalls(interceptCall));
+
+            lock (nativeObjects) {
+                if (nativeObjects.ContainsKey(name)) {
+                    return false;
+                }
+                nativeObjects.Add(name, nativeObject);
+            }
+
+            RunInUI(() => {
+                if (isDisposing || !contextReady) {
+                    return; // the object is defined when the context is created
+                }
+                if (pendingBinds.Remove(name)) {
+                    ConfirmBind(nativeObject);
+                } else {
+                    DefineNativeObject(nativeObject);
+                }
+            });
+
+            return true;
+        }
+
+        /// <summary>
+        /// Unregisters an object with the specified name in the window context of the browser
+        /// </summary>
+        public void UnregisterJavascriptObject(string name) {
+            lock (nativeObjects) {
+                nativeObjects.Remove(name);
+            }
+
+            RunInUI(() => {
+                if (!isDisposing && contextReady) {
+                    browser.RunScript($"window.__rv.undefineObject({JavascriptSerializer.Serialize(name)})");
+                }
+            });
+        }
+
+        private Func<Func<object>, object> TrackPendingCalls(Func<Func<object>, object> interceptCall) {
+            return target => {
+                if (isDisposing) {
+                    return null;
+                }
+
+                var isAsync = false;
+                try {
+                    JavascriptPendingCalls.AddCount();
+
+                    if (isDisposing) {
+                        // check again, to avoid concurrency problems with dispose
+                        return null;
+                    }
+
+                    var result = interceptCall(target);
+                    if (result is Task task) {
+                        task.ContinueWith(t => JavascriptPendingCalls.Signal());
+                        isAsync = true;
+                    }
+
+                    return result;
+                } catch (InvalidOperationException) when (isDisposing) {
+                    return null;
+                } finally {
+                    if (!isAsync) {
+                        try {
+                            JavascriptPendingCalls.Signal();
+                        } catch (InvalidOperationException) {
+                            // disposed
+                        }
+                    }
+                }
+            };
+        }
+
+        private void DefineNativeObject(NativeObject nativeObject) {
+            browser.RunScript($"window.__rv.defineObject({JavascriptSerializer.Serialize(nativeObject.Name)},{JavascriptSerializer.Serialize(nativeObject.MethodNames.ToArray())})");
+        }
+
+        private void ConfirmBind(NativeObject nativeObject) {
+            DefineNativeObject(nativeObject);
+            browser.RunScript($"window.__rv.bound({JavascriptSerializer.Serialize(nativeObject.Name)},true)");
+        }
+
+        private void HandleBindRequest(string name) {
+            NativeObject nativeObject;
+            lock (nativeObjects) {
+                nativeObjects.TryGetValue(name, out nativeObject);
+            }
+
+            if (nativeObject != null) {
+                ConfirmBind(nativeObject);
+            } else {
+                // the object might still be registered, answer when that happens
+                pendingBinds.Add(name);
+            }
+        }
+
+        // identifies the document that is loaded: the ids of the calls restart in every document, so a result that is delivered
+        // after a navigation must not reach a call of the new document
+        private int documentGeneration;
+
+        // The calls of the page run in a thread that is not the UI thread (like the handlers of the CEF based control did), one after the other
+        // in the order the page made them, so slow handlers do not block the UI and the results that go through it.
+        private readonly object nativeCallsLock = new object();
+        private Task nativeCallsQueue = Task.CompletedTask;
+
+        private void EnqueueNativeCall(Action action) {
+            lock (nativeCallsLock) {
+                nativeCallsQueue = nativeCallsQueue.ContinueWith(_ => {
+                    try {
+                        action();
+                    } catch (Exception e) {
+                        // must not break the calls that follow
+                        NativeTrace.Write("a call from the page failed: " + e);
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+        }
+
+        private void HandleNativeCall(int callId, string objectName, string methodName, string argumentsJson) {
+            var generation = Volatile.Read(ref documentGeneration);
+            EnqueueNativeCall(() => {
+                if (isDisposing || generation != Volatile.Read(ref documentGeneration)) {
+                    return; // the document that made the call is gone
+                }
+                HandleNativeCallInQueue(generation, callId, objectName, methodName, argumentsJson);
+            });
+        }
+
+        private void HandleNativeCallInQueue(int generation, int callId, string objectName, string methodName, string argumentsJson) {
+            NativeObject nativeObject;
+            lock (nativeObjects) {
+                nativeObjects.TryGetValue(objectName ?? "", out nativeObject);
+            }
+
+            if (nativeObject == null) {
+                RejectNativeCall(callId, $"Object named {objectName} was not found. Make sure it was registered before.");
+                return;
+            }
+
+            if (!nativeObject.TryGetMethod(methodName, out var method)) {
+                RejectNativeCall(callId, $"Object does not have a {methodName} method.");
+                return;
+            }
+
+            var tracking = NativeWatchdog.Track($"call from page {objectName}.{methodName}");
+            var trackingHandedOver = false; // an asynchronous call keeps being tracked until it completes
+            try {
+                HandleNativeCallTracked(callId, objectName, methodName, argumentsJson, nativeObject, method, generation, tracking, () => trackingHandedOver = true);
+            } finally {
+                if (!trackingHandedOver) {
+                    tracking.Dispose();
+                }
+            }
+        }
+
+        private void HandleNativeCallTracked(int callId, string objectName, string methodName, string argumentsJson, NativeObject nativeObject, NativeMethod method, int generation, IDisposable tracking, Action handOverTracking) {
+            NativeTrace.Write($"call {callId} from page: {objectName}.{methodName}");
+            object result;
+            try {
+                var arguments = method.ConvertArguments(argumentsJson);
+                result = nativeObject.InterceptCall(() => {
+                    try {
+                        return method.Invoke(nativeObject.Target, arguments);
+                    } catch (Exception e) {
+                        // runs where the interceptor decides (possibly another thread): the page only sees the message
+                        NativeTrace.Write($"call {callId} {objectName}.{methodName} threw: {e}");
+                        throw;
+                    }
+                });
+            } catch (Exception e) {
+                NativeTrace.Write($"call {callId} {objectName}.{methodName} failed: {e}");
+                RejectNativeCall(callId, e.Message);
+                return;
+            }
+
+            if (result is Task task) {
+                handOverTracking();
+                task.ContinueWith(t => RunInUI(() => {
+                    tracking.Dispose();
+                    if (generation != documentGeneration) {
+                        NativeTrace.Write($"call {callId} dropped: its document is gone");
+                        return;
+                    }
+                    CompleteNativeCall(callId, t);
+                }), TaskScheduler.Default);
+            } else {
+                RunInUI(() => {
+                    if (generation != documentGeneration) {
+                        NativeTrace.Write($"call {callId} dropped: its document is gone");
+                        return;
+                    }
+                    ResolveNativeCall(callId, result);
+                });
+            }
+        }
+
+        private void CompleteNativeCall(int callId, Task task) {
+            if (task.IsFaulted) {
+                RejectNativeCall(callId, (task.Exception.InnerExceptions.FirstOrDefault() ?? task.Exception).Message);
+            } else if (task.IsCanceled) {
+                RejectNativeCall(callId, "The task was canceled");
+            } else {
+                ResolveNativeCall(callId, GetTaskResult(task));
+            }
+        }
+
+        private static object GetTaskResult(Task task) {
+            var taskType = task.GetType();
+            if (!taskType.IsGenericType) {
+                return null;
+            }
+            var result = taskType.GetProperty("Result")?.GetValue(task);
+            return result?.GetType().Name == "VoidTaskResult" ? null : result;
+        }
+
+        private void ResolveNativeCall(int callId, object result) {
+            if (isDisposing || !contextReady) {
+                return;
+            }
+            string json;
+            try {
+                json = NativeJson.Serialize(result);
+            } catch (Exception e) {
+                NativeTrace.Write($"serializing the result of call {callId} ({result?.GetType().FullName}) failed: {e}");
+                RejectNativeCall(callId, $"{e.Message} (result type: {result?.GetType().FullName})");
+                return;
+            }
+            NativeTrace.Write($"call {callId} resolved: {(json.Length > 120 ? json.Substring(0, 120) + "..." : json)}");
+            RunInUI(() => {
+                if (!isDisposing && contextReady) {
+                    browser.RunScript($"window.__rv.resolve({callId},{json})");
+                }
+            });
+        }
+
+        private void RejectNativeCall(int callId, string message) {
+            if (isDisposing || !contextReady) {
+                return;
+            }
+            RunInUI(() => {
+                if (!isDisposing && contextReady) {
+                    browser.RunScript($"window.__rv.reject({callId},{JavascriptSerializer.Serialize(message)})");
+                }
+            });
+        }
+
+        // ---- messages from the page ----------------------------------------------------------------------------------
+
+        void INativeBrowserOwner.OnExternalDragEntered(string[] filePaths, string text) {
+            if (isDisposing) {
+                return;
+            }
+
+            if (filePaths != null && filePaths.Length > 0) {
+                FilesDragging?.Invoke(filePaths);
+            }
+
+            if (!string.IsNullOrEmpty(text)) {
+                TextDragging?.Invoke(text);
+            }
+        }
+
+        // the paths of the files dragged from outside, shared with who was told about the drag: they are only known when the files are dropped
+        private string[] draggedFilePaths;
+
+        void INativeBrowserOwner.OnExternalFilesDropped(string[] filePaths) {
+            var paths = draggedFilePaths;
+            draggedFilePaths = null;
+            if (paths == null) {
+                return;
+            }
+            Array.Copy(filePaths, paths, Math.Min(filePaths.Length, paths.Length));
+        }
+
+        void INativeBrowserOwner.OnScriptMessage(string json) {
+            if (isDisposing) {
+                return;
+            }
+
+            NativeTrace.Write("message from page: " + (json.Length > 300 ? json.Substring(0, 300) + "..." : json));
+
+            using (var document = JsonDocument.Parse(json)) {
+                var message = document.RootElement;
+                switch (message.GetProperty("t").GetString()) {
+                    case "ctx":
+                        HandleContextCreated();
+                        break;
+                    case "call":
+                        HandleNativeCall(message.GetProperty("id").GetInt32(), message.GetProperty("obj").GetString(), message.GetProperty("method").GetString(), message.GetProperty("args").GetString());
+                        break;
+                    case "filedrag":
+                        // the paths are filled in when the files are dropped
+                        // (the count is decided by the page: ignore what is not plausible)
+                        if (BridgeMessageFilter.TryGetDraggedFileCount(message, out var count)) {
+                            draggedFilePaths = new string[count];
+                            Array.Fill(draggedFilePaths, string.Empty);
+                            ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
+                        }
+                        break;
+                    case "bind":
+                        HandleBindRequest(message.GetProperty("name").GetString());
+                        break;
+                    case "res":
+                        HandleScriptResult(message);
+                        break;
+                    case "jserr":
+                        ForwardUnhandledAsyncException(CreateJavascriptException(message.GetProperty("name").GetString(), message.GetProperty("message").GetString(), message.GetProperty("stack").GetString(), null), frameName: string.Empty);
+                        break;
+                    case "f12":
+                        if (AllowDeveloperTools) {
+                            ToggleDeveloperTools();
+                        }
+                        break;
+                    case "console":
+                        NativeTrace.Write($"[js {message.GetProperty("level").GetString()}] {message.GetProperty("text").GetString()}");
+                        break;
+                }
+            }
+        }
+
+        private void HandleScriptResult(JsonElement message) {
+            var id = message.GetProperty("id").GetInt32();
+            var success = message.GetProperty("ok").GetBoolean();
+            // (a malformed message must not leave the evaluation waiting: "v" can be missing)
+            message.TryGetProperty("v", out var value);
+
+            if (id == 0) {
+                // a script that was executed without waiting for the result has failed
+                if (!success) {
+                    ForwardUnhandledAsyncException(CreateScriptException(value, message), frameName: string.Empty);
+                }
+                return;
+            }
+
+            ScriptTask task;
+            lock (pendingScripts) {
+                if (!runningEvaluations.Remove(id, out task)) {
+                    return;
+                }
+            }
+
+            if (success) {
+                task.Completion.TrySetResult(value.ValueKind == JsonValueKind.String ? value.GetString() : null);
+            } else {
+                task.Completion.TrySetException(CreateScriptException(value, message));
+            }
+        }
+
+        private static Exception CreateScriptException(JsonElement error, JsonElement message) {
+            var functionName = message.TryGetProperty("fn", out var fn) && fn.ValueKind == JsonValueKind.String ? fn.GetString() : null;
+            if (error.ValueKind != JsonValueKind.Object) {
+                return CreateJavascriptException("Error", "The script failed", string.Empty, functionName);
+            }
+            string Text(string name) => error.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : string.Empty;
+            return CreateJavascriptException(Text("name"), Text("message"), Text("stack"), functionName);
+        }
+
+        // ---- javascript context lifecycle ----------------------------------------------------------------------------
+
+        private void HandleContextCreated() {
+            if (contextReady) {
+                // a new document without the previous one being reported as gone
+                HandleContextReleased();
+            }
+
+            contextReady = true;
+            Interlocked.Increment(ref documentGeneration);
+
+            ApplyDocumentSettings();
+
+            NativeObject[] objects;
+            lock (nativeObjects) {
+                objects = nativeObjects.Values.ToArray();
+            }
+            foreach (var nativeObject in objects) {
+                DefineNativeObject(nativeObject);
+            }
+
+            FlushScripts();
+
+            ExecuteWithAsyncErrorHandling(() => JavascriptContextCreated?.Invoke(string.Empty));
+        }
+
+        private void HandleContextReleased() {
+            if (!contextReady) {
+                return;
+            }
+
+            contextReady = false;
+            Interlocked.Increment(ref documentGeneration);
+            pendingBinds.Clear();
+
+            // the scripts that were running on the previous document will not complete: the callers are told, a default value would look like a result
+            AbortRunningEvaluations(new JavascriptException("ContextReleased", "The page was navigated away or its process ended while the script was running"));
+
+            ExecuteWithAsyncErrorHandling(() => JavascriptContextReleased?.Invoke(string.Empty));
+        }
+
+        private void ApplyDocumentSettings() {
+            RunInUI(() => {
+                if (isDisposing || !contextReady) {
+                    return;
+                }
+
+                string Flag(bool value) => value ? "true" : "false";
+
+                browser.RunScript($"window.__rv.setKeyboardDisabled({Flag(isKeyboardInputDisabled)});" +
+                                  $"window.__rv.setContextMenuDisabled({Flag(disableBuiltinContextMenus)});" +
+                                  $"window.__rv.setFileDialogsDisabled({Flag(disableFileDialogs)});" +
+                                  $"window.__rv.setDeveloperKeysEnabled({Flag(AllowDeveloperTools)});" +
+                                  $"window.__rv.setTrace({Flag(NativeTrace.Enabled)});");
+            });
+        }
+
+        /// <param name="error">Why the evaluations do not complete. Null when the view is being disposed: nothing is waiting for them then, they complete with the default value.</param>
+        private void AbortRunningEvaluations(Exception error = null) {
+            ScriptTask[] running;
+            lock (pendingScripts) {
+                running = runningEvaluations.Values.ToArray();
+                runningEvaluations.Clear();
+            }
+            foreach (var task in running) {
+                if (error != null) {
+                    task.Completion.TrySetException(error);
+                } else {
+                    task.Completion.TrySetResult(null);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The native web view could not be created: the scripts that wait for it fail with the reason, instead of waiting forever.
+        /// </summary>
+        private void FailPendingWork(Exception error) {
+            ScriptTask[] pending;
+            lock (pendingScripts) {
+                pending = pendingScripts.ToArray();
+                pendingScripts.Clear();
+            }
+            foreach (var task in pending) {
+                task.Completion?.TrySetException(error);
+            }
+            AbortRunningEvaluations(error);
+        }
+
+        private void AbortPendingScripts() {
+            ScriptTask[] pending;
+            lock (pendingScripts) {
+                pending = pendingScripts.ToArray();
+                pendingScripts.Clear();
+            }
+            foreach (var task in pending) {
+                task.Completion?.TrySetResult(null);
+            }
+            AbortRunningEvaluations();
+        }
+
+        // ---- script execution ----------------------------------------------------------------------------------------
+
+        private ScriptTask QueueScript(string script, string functionName, bool awaitResult) {
+            ScriptTask task;
+            lock (pendingScripts) {
+                if (isDisposing) {
+                    return null;
+                }
+                task = new ScriptTask(script, functionName, awaitResult);
+                pendingScripts.Enqueue(task);
+                if (flushScheduled) {
+                    return task;
+                }
+                flushScheduled = true;
+            }
+
+            // scripts queued in sequence are sent to the browser together
+            UIThread.Post(FlushScripts);
+            return task;
+        }
+
+        /// <summary>
+        /// Sends the queued scripts to the browser, if the javascript context is available. Must be called in the UI thread.
+        /// </summary>
+        private void FlushScripts() {
+            // queue order is kept. Each script is sent on its own: a syntax error is raised when the source is parsed, where no try/catch can
+            // reach it, and takes everything sent with it (the awaited call would never complete); sent apart, the platform reports it to the
+            // script that caused it
+            var toSend = new List<(string Script, int Id, string FunctionName)>();
+
+            lock (pendingScripts) {
+                flushScheduled = false;
+
+                if (!contextReady || isDisposing || !browser.IsCreated) {
+                    return;
+                }
+
+                while (pendingScripts.Count > 0) {
+                    var task = pendingScripts.Dequeue();
+                    if (task.Abandoned) {
+                        continue;
+                    }
+                    if (task.Completion == null) {
+                        toSend.Add((WrapScriptToExecute(task), 0, task.FunctionName));
+                    } else {
+                        var id = nextEvaluationId++;
+                        task.Id = id;
+                        runningEvaluations.Add(id, task);
+                        toSend.Add((WrapScriptToEvaluate(id, task), id, task.FunctionName));
+                    }
+                }
+            }
+
+            foreach (var (script, id, functionName) in toSend) {
+                var evaluationId = id;
+                var name = functionName;
+                browser.RunScript(script, error => HandleScriptParseError(evaluationId, name, error));
+            }
+        }
+
+        /// <summary>
+        /// The platform refused to run the script (it could not be parsed), so it never got to report back through the bridge.
+        /// </summary>
+        private void HandleScriptParseError(int id, string functionName, string error) {
+            var exception = CreateJavascriptException("SyntaxError", error, string.Empty, functionName);
+            if (id == 0) {
+                ForwardUnhandledAsyncException(exception, frameName: string.Empty);
+                return;
+            }
+
+            ScriptTask task;
+            lock (pendingScripts) {
+                if (!runningEvaluations.Remove(id, out task)) {
+                    return;
+                }
+            }
+            task.Completion.TrySetException(exception);
+        }
+
+        // The script is compiled apart (indirect eval) instead of being pasted in the text sent to the page, for two reasons:
+        //  - a syntax error is then raised where the try/catch below reaches it, and is reported through the bridge with its own message
+        //    (the platforms do not all tell the caller that a script could not be parsed, the call would end in a timeout);
+        //  - the sourceURL gives the functions of the script the url of the page in the stack traces, instead of <anonymous> (v8).
+        // The script is placed in the first line, so that the line numbers of the stack are the ones of the script.
+        private static string CompileScript(string script) =>
+            "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+
+        private static string WrapScriptToExecute(ScriptTask task) =>
+            "(function(){try{" + CompileScript(task.Script) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
+
+        // the script is the body of a function, so it can return a value (that can also be a promise)
+        private static string WrapScriptToEvaluate(int id, ScriptTask task) =>
+            "(function(){try{var r=" + CompileScript(task.Script) + ".call(window);" +
+            "Promise.resolve(r).then(function(v){window.__rv.reply(" + id + ",v)},function(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")})" +
+            "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
+
+        private async Task<T> EvaluateScriptInternal<T>(string script, string functionName, string frameName, TimeSpan? timeout) {
+            ThrowIfNotMainFrame(frameName);
+
+            var scriptTask = QueueScript(script, functionName, awaitResult: true);
+            if (scriptTask == null) {
+                return default; // disposing
+            }
+
+            using (NativeWatchdog.Track($"script evaluation {functionName ?? "(script)"} (javascript context {(contextReady ? "ready" : "NOT created yet")})")) {
+                return await AwaitEvaluation<T>(scriptTask, timeout).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<T> AwaitEvaluation<T>(ScriptTask scriptTask, TimeSpan? timeout) {
+            // a script that never reports back (a syntax error that the platform swallows, a document that never answers) must not leave the caller waiting forever
+            var effectiveTimeout = timeout ?? DefaultScriptsExecutionTimeout ?? DefaultSynchronousWaitTimeout;
+            try {
+                await scriptTask.Completion.Task.WaitAsync(effectiveTimeout).ConfigureAwait(false);
+            } catch (TimeoutException) {
+                // nobody waits for it anymore: it must not run later (if it was not sent) nor be kept
+                scriptTask.Abandoned = true;
+                lock (pendingScripts) {
+                    runningEvaluations.Remove(scriptTask.Id);
+                }
+                throw new JavascriptException("Timeout", "Script evaluation timed out");
+            }
+
+            var resultJson = await scriptTask.Completion.Task.ConfigureAwait(false);
+            return NativeJson.DeserializeResult<T>(resultJson);
+        }
+
+        public Task<T> EvaluateScript<T>(string script, string frameName = MainFrameName, TimeSpan? timeout = null) {
+            return EvaluateScriptInternal<T>(script, null, frameName, timeout);
+        }
+
+        public void ExecuteScript(string script, string frameName = MainFrameName) {
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(script, null, awaitResult: false);
+        }
+
+        public void ExecuteScriptFunction(string functionName, params string[] args) {
+            ExecuteScriptFunctionInFrame(functionName, MainFrameName, args);
+        }
+
+        public void ExecuteScriptFunctionInFrame(string functionName, string frameName, params string[] args) {
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(MakeScript(functionName, false, args, false), functionName, awaitResult: false);
+        }
+
+        public Task<T> EvaluateScriptFunction<T>(string functionName, params string[] args) {
+            return EvaluateScriptFunctionInFrame<T>(functionName, MainFrameName, args);
+        }
+
+        public Task<T> EvaluateScriptFunctionInFrame<T>(string functionName, string frameName, params string[] args) {
+            return EvaluateScriptInternal<T>(MakeScript(functionName, false, args, true), functionName, frameName, timeout: null);
+        }
+
+        protected void ExecuteScriptFunctionWithSerializedParams(string functionName, params object[] args) {
+            ExecuteScriptFunctionWithSerializedParamsInFrame(functionName, MainFrameName, args);
+        }
+
+        protected void ExecuteScriptFunctionWithSerializedParamsInFrame(string functionName, string frameName, params object[] args) {
+            ThrowIfNotMainFrame(frameName);
+            QueueScript(MakeScript(functionName, true, args, false), functionName, awaitResult: false);
+        }
+
+        protected Task<T> EvaluateScriptFunctionWithSerializedParams<T>(string functionName, params object[] args) {
+            return EvaluateScriptFunctionWithSerializedParamsInFrame<T>(functionName, MainFrameName, args);
+        }
+
+        protected Task<T> EvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) {
+            ThrowIfNotMainFrame(frameName); // like the other entry points: thrown here, not inside the returned task
+            return EvaluateScriptInternal<T>(MakeScript(functionName, true, args, true), functionName, frameName, timeout: null);
+        }
+
+        // scripts run in the main frame only: a call aimed at a frame would otherwise do nothing, or return the default value, without telling
+        private void ThrowIfNotMainFrame(string frameName) {
+            if (!this.IsMainFrame(frameName)) {
+                throw new NotSupportedException("Executing scripts in frames other than the main frame is not supported by the native web view");
+            }
+        }
+
+        private static string MakeScript(string functionName, bool serializeParams, object[] args, bool emitReturn) {
+            string SerializeParam(object value) {
+                if (serializeParams || value == null) {
+                    return JavascriptSerializer.Serialize(value);
+                }
+                return value.ToString();
+            }
+            var argsSerialized = args.Select(SerializeParam);
+            return $"{(emitReturn ? "return " : string.Empty)}{functionName}({string.Join(",", argsSerialized)})";
+        }
+
+        /// <summary>
+        /// Waits synchronously for the result of an evaluation.
+        /// The results are delivered through the UI thread, so when called from it the application events are processed while waiting
+        /// (otherwise the UI thread would block the delivery of the very result it is waiting for).
+        /// </summary>
+        internal T WaitForResult<T>(Task<T> task) {
+            if (task.IsCompleted || !UIThread.CheckAccess()) {
+                return task.Result;
+            }
+
+            var timeout = DefaultScriptsExecutionTimeout ?? DefaultSynchronousWaitTimeout;
+            var stopwatch = Stopwatch.StartNew();
+            while (!task.IsCompleted) {
+                FlushScripts();
+                NativeBrowserFactory.ProcessEvents(10);
+
+                if (stopwatch.Elapsed > timeout) {
+                    throw new JavascriptException("Timeout", $"More than {timeout.TotalMilliseconds}ms elapsed waiting for a script evaluation");
+                }
+            }
+            return task.Result;
+        }
+
+        // ---- javascript errors ---------------------------------------------------------------------------------------
+
+        private static readonly Regex V8StackFrameRegex = new Regex(@"at\s*(?<method>.*?)\s\(?(?<location>[^\s]+):(?<line>\d+):(?<column>\d+)", RegexOptions.Compiled);
+        private static readonly Regex JavascriptCoreStackFrameRegex = new Regex(@"^(?<method>[^@]*)@(?:(?<location>.+):(?<line>\d+):(?<column>\d+))?$", RegexOptions.Compiled);
+
+        private static JavascriptException CreateJavascriptException(string name, string message, string stack, string evaluatedFunctionName) {
+            var frames = new List<JavascriptStackFrame>();
+
+            if (!string.IsNullOrEmpty(evaluatedFunctionName)) {
+                frames.Add(new JavascriptStackFrame(evaluatedFunctionName, "eval", 0, 0));
+            }
+
+            foreach (var line in (stack ?? string.Empty).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+                var match = V8StackFrameRegex.Match(line);
+                if (!match.Success) {
+                    match = JavascriptCoreStackFrameRegex.Match(line.Trim());
+                }
+                if (match.Success) {
+                    // WebKit gives no location to the frames of evaluated code (the function name is all there is)
+                    var hasPosition = match.Groups["line"].Success && match.Groups["column"].Success;
+                    frames.Add(new JavascriptStackFrame(match.Groups["method"].Value, match.Groups["location"].Value, hasPosition ? int.Parse(match.Groups["column"].Value) : 0, hasPosition ? int.Parse(match.Groups["line"].Value) : 0));
+                }
+            }
+
+            return new JavascriptException(name, message, frames);
+        }
+    }
+}

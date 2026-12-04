@@ -4,14 +4,13 @@
     <TargetDotnetVersion>net8.0</TargetDotnetVersion>
     <Platforms>x64;ARM64</Platforms>
     <AvaloniaVersion>11.0.10</AvaloniaVersion>
-    <CefGlueVersion>120.6099.215</CefGlueVersion>
   </PropertyGroup>
 
   <PropertyGroup>
     <AssemblyVersion>2.0.0.0</AssemblyVersion>
     <FileVersion>2.0.0.0</FileVersion>
     <!-- Please see https://github.com/OutSystems/WebView?tab=readme-ov-file#versioning for versioning rules -->
-    <Version>3.120.14</Version>
+    <Version>4.0.1-pre-release</Version>
     <Authors>OutSystems</Authors>
     <Product>WebViewControl</Product>
     <Copyright>Copyright © OutSystems 2023</Copyright>
@@ -21,11 +20,9 @@
 
   <PropertyGroup Condition="'$(Platform)' == '' or '$(Platform)' == 'x64'">
     <PackageSuffix />
-    <CefGluePackageSuffix />
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Platform)' == 'ARM64'">
     <PackageSuffix>-ARM64</PackageSuffix>
-    <CefGluePackageSuffix>.ARM64</CefGluePackageSuffix>
   </PropertyGroup>
 </Project>

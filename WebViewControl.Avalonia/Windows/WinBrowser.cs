@@ -1,0 +1,1075 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Web.WebView2.Core;
+
+namespace WebViewControl.Native.Win {
+
+    /// <summary>
+    /// Completes a request received through <see cref="CoreWebView2.WebResourceRequested"/>.
+    /// </summary>
+    internal sealed class WinResourceRequest : ResourceRequest {
+
+        private readonly WinBrowser browser;
+        private readonly CoreWebView2WebResourceRequestedEventArgs args;
+        private readonly CoreWebView2Deferral deferral;
+
+        public WinResourceRequest(WinBrowser browser, CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, NameValueCollection headers) {
+            this.browser = browser;
+            this.args = args;
+            this.deferral = deferral;
+            Url = url;
+            Method = method;
+            Headers = headers;
+            ResourceType = ToResourceType(args.ResourceContext);
+        }
+
+        private static ResourceType ToResourceType(CoreWebView2WebResourceContext context) {
+            switch (context) {
+                case CoreWebView2WebResourceContext.Stylesheet:
+                    return ResourceType.Stylesheet;
+                case CoreWebView2WebResourceContext.Script:
+                    return ResourceType.Script;
+                case CoreWebView2WebResourceContext.Image:
+                    return ResourceType.Image;
+                case CoreWebView2WebResourceContext.Font:
+                    return ResourceType.FontResource;
+                case CoreWebView2WebResourceContext.XmlHttpRequest:
+                case CoreWebView2WebResourceContext.Fetch:
+                    return ResourceType.Xhr;
+                default:
+                    return ResourceType.Unknown;
+            }
+        }
+
+        protected override void Send(ResourceResponse response, byte[] content) =>
+            browser.SendResponse(args, deferral, Url, response, content, Headers?["Origin"]);
+
+        protected override void ReportError(Exception exception) => browser.ReportError(exception);
+
+        // once the browser is disposed the deferral is gone with the core: it must not be touched (the caller is not in the UI thread)
+        protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
+    }
+
+    /// <summary>
+    /// The window class of the window that hosts a web view in the avalonia window. Its background is the background color of the web views: a web view
+    /// that was just moved into its host draws nothing for a moment, and an unpainted child of a transparent avalonia window (a popup such as a
+    /// tooltip) is shown black.
+    /// </summary>
+    internal static class HostWindowClass {
+
+        private const string ClassNamePrefix = "WebViewControlHost_";
+        private const int ClassAlreadyExists = 1410;
+
+        // a class per color: the background of a class is shared by its windows, and the hosts do not all sit on the same color
+        private static readonly Dictionary<int, string> names = new Dictionary<int, string>();
+
+        public static string NameFor(Color color) {
+            lock (names) {
+                var key = color.ToArgb();
+                if (!names.TryGetValue(key, out var name)) {
+                    name = Register(color);
+                    names[key] = name;
+                }
+                return name;
+            }
+        }
+
+        private static string Register(Color color) {
+            var className = ClassNamePrefix + (color.R << 16 | color.G << 8 | color.B).ToString("X6");
+            var instance = Win32.GetModuleHandle(null);
+            var defaultProcedure = NativeLibrary.GetExport(NativeLibrary.Load("user32.dll"), "DefWindowProcW");
+            var windowClass = new Win32.WNDCLASSEX {
+                cbSize = (uint)Marshal.SizeOf<Win32.WNDCLASSEX>(),
+                lpfnWndProc = defaultProcedure,
+                hInstance = instance,
+                hbrBackground = Win32.CreateSolidBrush((uint)(color.R | color.G << 8 | color.B << 16)),
+                lpszClassName = className
+            };
+
+            if (Win32.RegisterClassEx(ref windowClass) == 0 && Marshal.GetLastWin32Error() != ClassAlreadyExists) {
+                return "Static"; // without a background, the same as before
+            }
+            return className;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="INativeBrowser"/> implemented with WebView2 (the Chromium based, evergreen, web view of Windows).
+    /// Only the <c>Microsoft.Web.WebView2.Core</c> api is used: the web view is hosted in a child window (HWND) of the avalonia window.
+    /// </summary>
+    internal sealed class WinBrowser : INativeBrowser {
+
+        private static readonly string[] Schemes = { ResourceUrl.EmbeddedScheme, ResourceUrl.CustomScheme, ResourceUrl.LocalScheme };
+
+        // The environment (the browser process and its user data folder) is shared by the web views that need the same browser
+        // arguments. Web security is a browser argument that applies to the whole browser process, so the views that disable it get their
+        // own environment (and user data folder: WebView2 demands the same options for every environment on a folder).
+        // The decision to accept a certificate error is remembered by WebView2 for the host, for every view of the same profile: the views
+        // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
+        private static readonly Dictionary<EnvironmentKey, Task<CoreWebView2Environment>> environmentTasks = new Dictionary<EnvironmentKey, Task<CoreWebView2Environment>>();
+        // the UI thread the environments belong to
+        private static Thread environmentsThread;
+
+        internal readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
+
+        // true when this view was created in the environment of the views that ignore the certificate errors
+        private bool ignoreCertificateErrors;
+        private static IntPtr parkingWindow;
+
+        private readonly INativeBrowserOwner owner;
+        private readonly HashSet<string> authenticationAttempts = new HashSet<string>();
+
+        private CoreWebView2Environment environment;
+        private CoreWebView2Controller controller;
+        private CoreWebView2 core;
+        private bool isCreating;
+        private bool isInitialized;
+        private bool disposed;
+
+        // The window that avalonia hosts. The web view lives in it while the host has a size, otherwise (not hosted, or the host is still empty)
+        // it is "parked" in an invisible window and keeps the size it was preloaded with: the page has to be rendered to report the size of its content,
+        // and the windows that host the views wait for that size before they are shown.
+        private IntPtr hostWindow;
+        private bool isHostAttached;
+        private double hostWidth;
+        private double hostHeight;
+        private double scaling = 1.0;
+        private int preloadWidth = 800;
+        private int preloadHeight = 600;
+
+        // The size and scale the web view had in its host. While it is parked (its tab is not the selected one) it keeps them: the page would
+        // lay itself out again for another size when parked and once more when the tab is shown, and the tab would show the wrong layout for a moment.
+        private Rectangle? lastHostBounds;
+        private double lastHostScaling = 1.0;
+
+        // The color behind the host, found in the avalonia controls around it: the background a view has while it has not drawn yet
+        private Color? hostBackground;
+
+        private bool allowDeveloperTools;
+        private double zoomFactor = 1.0;
+        private bool isLoading;
+        private string lastTitle;
+
+        public WinBrowser(INativeBrowserOwner owner) {
+            this.owner = owner;
+        }
+
+        public bool IsCreated => isInitialized;
+
+        public bool IsWebSecurityDisabled { get; set; }
+
+        // ---- creation ------------------------------------------------------------------------------------------------
+
+        public void Create(int width, int height) {
+            if (isCreating || isInitialized || disposed) {
+                return;
+            }
+            isCreating = true;
+
+            preloadWidth = Math.Max(1, width);
+            preloadHeight = Math.Max(1, height);
+
+            EnsureParkingWindow();
+            CreateAsync();
+        }
+
+        private async void CreateAsync() {
+            try {
+                NativeTrace.Write($"creating the web view: runtime folder override={Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") ?? "none"}, runtime={GetRuntimeVersion()}");
+                ignoreCertificateErrors = owner.IgnoreCertificateErrors;
+                var key = new EnvironmentKey(IsWebSecurityDisabled, ignoreCertificateErrors);
+                var environmentTask = GetEnvironmentTask(key);
+                try {
+                    environment = await environmentTask;
+                } catch {
+                    // a failed environment must not be kept: the runtime can be installed later, or the folder released
+                    ClearEnvironmentTask(key, environmentTask);
+                    throw;
+                }
+                NativeTrace.Write("the WebView2 environment is ready, creating the controller");
+                if (disposed) {
+                    return;
+                }
+
+                controller = await environment.CreateCoreWebView2ControllerAsync(parkingWindow);
+                if (disposed) {
+                    controller.Close();
+                    controller = null;
+                    return;
+                }
+
+                NativeTrace.Write("the WebView2 controller was created");
+                core = controller.CoreWebView2;
+                await InitializeAsync();
+                if (disposed) {
+                    return;
+                }
+
+                isInitialized = true;
+                UpdateWebViewParent();
+                NativeTrace.Write("the web view is initialized");
+                owner.OnBrowserInitialized();
+            } catch (Exception e) {
+                NativeTrace.Write("creating the web view failed: " + e);
+                isInitialized = false;
+                if (!disposed) {
+                    try {
+                        ReleaseController();
+                    } catch (Exception releaseException) {
+                        NativeTrace.Write("releasing the web view that failed to be created failed: " + releaseException);
+                    }
+                }
+                isCreating = false;
+                var creationError = e is WebView2RuntimeNotFoundException
+                    ? new InvalidOperationException("The WebView2 runtime is not installed. Install the Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2).", e)
+                    : e is COMException { HResult: unchecked((int)0x80010106) } // RPC_E_CHANGED_MODE
+                        ? new InvalidOperationException("The web views have to be created in a thread that is a single threaded apartment (STA): the UI thread of the application is a multi threaded one.", e)
+                        : e;
+                ReportError(creationError);
+                // what waits for the web view (awaited scripts) is told why it will not come, instead of waiting for it forever
+                try {
+                    owner.OnBrowserCreationFailed(creationError);
+                } catch (Exception ownerException) {
+                    NativeTrace.Write("the owner failed to handle the creation failure: " + ownerException);
+                }
+            }
+        }
+
+        // By default the SDK demands an installed WebView2 runtime at least as new as the SDK itself, which fails (and the whole
+        // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough.
+        private const string MinimumRuntimeVersion = "1.0.1150.38";
+
+        /// <summary>
+        /// The version of the WebView2 runtime that is installed (the evergreen runtime updates itself, so it can change while the application runs).
+        /// </summary>
+        internal static string GetRuntimeVersion() {
+            try {
+                return "WebView2 runtime " + CoreWebView2Environment.GetAvailableBrowserVersionString();
+            } catch (WebView2RuntimeNotFoundException) {
+                return "WebView2 runtime not installed";
+            }
+        }
+
+        private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) {
+            lock (environmentTasks) {
+                // the environments belong to the UI thread that created them (a WebView2 environment is used from its thread): the views of another UI thread
+                // (WPF accepts a new one once the previous is gone) start their own
+                var thread = Thread.CurrentThread;
+                if (environmentsThread != thread) {
+                    environmentTasks.Clear();
+                    environmentsThread = thread;
+                }
+                if (!environmentTasks.TryGetValue(key, out var task)) {
+                    task = CreateEnvironmentAsync(key);
+                    environmentTasks[key] = task;
+                }
+                return task;
+            }
+        }
+
+        private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) {
+            lock (environmentTasks) {
+                if (environmentTasks.TryGetValue(key, out var current) && current == task) {
+                    environmentTasks.Remove(key);
+                }
+            }
+        }
+
+        private static void ClearEnvironmentTasks() {
+            lock (environmentTasks) {
+                environmentTasks.Clear();
+            }
+        }
+
+        private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
+            var settings = WebView.Settings;
+
+            // the schemes have to be registered so they behave like http(s) (authority, secure context, cors)
+            var registrations = new List<CoreWebView2CustomSchemeRegistration>();
+            foreach (var scheme in Schemes) {
+                var registration = new CoreWebView2CustomSchemeRegistration(scheme) {
+                    TreatAsSecure = true,
+                    HasAuthorityComponent = true
+                };
+                // the pages of the application schemes only (a page of another origin cannot load their resources)
+                foreach (var allowed in Schemes) {
+                    registration.AllowedOrigins.Add(allowed + "://*");
+                }
+                registrations.Add(registration);
+            }
+
+            // CustomSchemeRegistrations is null unless the options are created with the list of registrations
+            var options = new CoreWebView2EnvironmentOptions(
+                additionalBrowserArguments: BuildBrowserArguments(settings, key, settings.GetRemoteDebuggingPort()),
+                language: null,
+                targetCompatibleBrowserVersion: MinimumRuntimeVersion,
+                allowSingleSignOnUsingOSPrimaryAccount: false,
+                customSchemeRegistrations: registrations);
+
+            // the browser process of an environment is tied to its user data folder: the views without web security have their own
+            var folderSuffix = GetFolderSuffix(key);
+            string userDataFolder;
+            if (settings.PersistCache) {
+                var appName = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? "WebViewControl";
+                userDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebViewControl", appName + folderSuffix);
+            } else {
+                userDataFolder = settings.CachePath + folderSuffix;
+                // The cache is discarded when the process ends. The browser process can outlive the host for a moment and keep the files
+                // locked, so what cannot be deleted then is deleted by the next run (see DeleteStaleCacheFolders).
+                AppDomain.CurrentDomain.ProcessExit += (_, __) => TryDeleteFolder(userDataFolder, attempts: 5);
+                DeleteStaleCacheFolders(userDataFolder);
+            }
+
+            return CoreWebView2Environment.CreateAsync(browserExecutableFolder: null, userDataFolder, options);
+        }
+
+        /// <param name="debuggingPort">The port of the remote debugging (CDP) of the plain views, 0 for none (see <see cref="GlobalSettings.GetRemoteDebuggingPort"/>).</param>
+        internal static string BuildBrowserArguments(GlobalSettings settings, EnvironmentKey key, int debuggingPort) {
+            // the views are created before they are hosted (preload), the native occlusion calculation would consider them hidden
+            var disabledFeatures = new List<string> { "CalculateNativeWinOcclusion" };
+            var arguments = new List<string>();
+            var disableWebSecurity = key.DisableWebSecurity;
+
+            if (disableWebSecurity) {
+                // IsSecurityDisabled: the same origin policy is off for the whole browser process
+                arguments.Add("--disable-web-security");
+            }
+            if (settings.EnableVideoAutoplay) {
+                arguments.Add("--autoplay-policy=no-user-gesture-required");
+            }
+
+            // Remote debugging (CDP), in the builds with REMOTE_DEBUG_SUPPORT, from WEBVIEW_REMOTE_DEBUGGING_PORT. A browser process has one port, and the
+            // views with web security disabled or ignoring certificate errors have their own, so each environment takes the next port: the port itself
+            // for the plain views, +1 without web security, +2 ignoring certificate errors, +3 both. A "remote-debugging-port" switch of the application wins.
+            if (debuggingPort > 0 && !settings.CommandLineSwitches.Any(item => item.Key.TrimStart('-') == "remote-debugging-port")) {
+                var port = debuggingPort + (key.DisableWebSecurity ? 1 : 0) + (key.IgnoreCertificateErrors ? 2 : 0);
+                NativeTrace.Write($"remote debugging (CDP) of the web views {(key.DisableWebSecurity ? "without web security " : "")}{(key.IgnoreCertificateErrors ? "ignoring certificate errors " : "")}on http://localhost:{port}");
+                arguments.Add("--remote-debugging-port=" + port);
+            }
+
+            foreach (var item in settings.CommandLineSwitches) {
+                var name = item.Key.StartsWith("-") ? item.Key : "--" + item.Key;
+                if (name == "--disable-features" && item.Value != null) {
+                    disabledFeatures.AddRange(item.Value.Split(','));
+                } else {
+                    arguments.Add(string.IsNullOrEmpty(item.Value) ? name : $"{name}={item.Value}");
+                }
+            }
+
+            arguments.Add("--disable-features=" + string.Join(",", disabledFeatures));
+            return string.Join(" ", arguments);
+        }
+
+        private const string NoSecurityFolderSuffix = "-nosecurity";
+        private const string IgnoreCertificatesFolderSuffix = "-nocertcheck";
+
+        /// <summary>The environments have their own user data folder (their own browser process): the suffix tells which.</summary>
+        internal static string GetFolderSuffix(EnvironmentKey key) =>
+            (key.DisableWebSecurity ? NoSecurityFolderSuffix : string.Empty) + (key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty);
+
+        /// <summary>True for the name of a cache folder that was generated by the control (the ones that a previous run can leave behind).</summary>
+        internal static bool IsGeneratedCacheFolderName(string name) => GeneratedCacheFolderName.IsMatch(name);
+
+        private static void TryDeleteFolder(string folder, int attempts = 1) {
+            for (var attempt = 0; attempt < attempts; attempt++) {
+                try {
+                    if (Directory.Exists(folder)) {
+                        Directory.Delete(folder, recursive: true);
+                    }
+                    return;
+                } catch {
+                    // the browser process may still be releasing files: try again, the leftovers are deleted by the next run
+                    if (attempt + 1 < attempts) {
+                        Thread.Sleep(200);
+                    }
+                }
+            }
+        }
+
+        // the default cache folders of the runs that ended without being able to delete them (see GlobalSettings.CachePath)
+        private static readonly Regex GeneratedCacheFolderName = new Regex("^WebView[0-9a-f]{32}[0-9]+(" + NoSecurityFolderSuffix + ")?(" + IgnoreCertificatesFolderSuffix + ")?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static int staleFoldersDeleted;
+
+        /// <summary>
+        /// Deletes the cache folders that a previous run left behind (the files were still locked by the browser process when it
+        /// exited, or the process was killed). Only the folders with the generated name are touched, and never one that is in use: the
+        /// browser keeps the "lockfile" of the folder open while it runs.
+        /// </summary>
+        private static void DeleteStaleCacheFolders(string currentFolder) {
+            if (Interlocked.Exchange(ref staleFoldersDeleted, 1) != 0) {
+                return;
+            }
+
+            Task.Run(() => {
+                try {
+                    var root = Path.GetDirectoryName(Path.GetFullPath(currentFolder));
+                    if (root == null || !Directory.Exists(root)) {
+                        return;
+                    }
+                    foreach (var folder in Directory.EnumerateDirectories(root)) {
+                        if (!IsGeneratedCacheFolderName(Path.GetFileName(folder)) || string.Equals(Path.GetFullPath(folder), Path.GetFullPath(currentFolder), StringComparison.OrdinalIgnoreCase)) {
+                            continue;
+                        }
+                        if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(folder) < TimeSpan.FromMinutes(10) || IsInUse(folder)) {
+                            continue;
+                        }
+                        TryDeleteFolder(folder);
+                    }
+                } catch (Exception e) {
+                    NativeTrace.Write("could not delete the cache folders of previous runs: " + e);
+                }
+            });
+        }
+
+        private static bool IsInUse(string folder) {
+            var lockFile = Path.Combine(folder, "lockfile");
+            if (!File.Exists(lockFile)) {
+                return false;
+            }
+            try {
+                using (new FileStream(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                    return false;
+                }
+            } catch (IOException) {
+                return true; // the browser process of another run has it open
+            } catch (UnauthorizedAccessException) {
+                return true;
+            }
+        }
+
+        private async Task InitializeAsync() {
+            var settings = WebView.Settings;
+            var coreSettings = core.Settings;
+
+            coreSettings.AreDevToolsEnabled = allowDeveloperTools;
+            coreSettings.AreDefaultScriptDialogsEnabled = false; // handled in ScriptDialogOpening
+            coreSettings.AreBrowserAcceleratorKeysEnabled = false; // reload, print, find, zoom... are not for the pages of the application
+            coreSettings.IsStatusBarEnabled = false;
+            coreSettings.IsZoomControlEnabled = false;
+            coreSettings.IsSwipeNavigationEnabled = false;
+            coreSettings.IsPinchZoomEnabled = false;
+            coreSettings.IsPasswordAutosaveEnabled = false;
+            coreSettings.IsGeneralAutofillEnabled = false;
+            if (!string.IsNullOrEmpty(settings.UserAgent)) {
+                coreSettings.UserAgent = settings.UserAgent;
+            }
+
+            var color = settings.BackgroundColor;
+            controller.DefaultBackgroundColor = Color.FromArgb(255, color.R, color.G, color.B);
+            // The default. Turning it off also stops the drags that start inside the page (an entity dragged from the tree to a flow): the drops
+            // of a WebView2 go through the drop target of its window. External drops are accepted, the pages handle them.
+            controller.AllowExternalDrop = true;
+            controller.ShouldDetectMonitorScaleChanges = false; // the scale is the one of the avalonia host
+            controller.ZoomFactor = zoomFactor;
+
+            foreach (var scheme in Schemes) {
+                core.AddWebResourceRequestedFilter(scheme + "://*", CoreWebView2WebResourceContext.All);
+            }
+
+            core.WebResourceRequested += OnWebResourceRequested;
+            core.NavigationStarting += OnNavigationStarting;
+            core.FrameNavigationStarting += OnFrameNavigationStarting;
+            core.ContentLoading += OnContentLoading;
+            core.NavigationCompleted += OnNavigationCompleted;
+            core.DocumentTitleChanged += OnDocumentTitleChanged;
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.ProcessFailed += OnProcessFailed;
+            core.WebMessageReceived += OnWebMessageReceived;
+            core.ScriptDialogOpening += OnScriptDialogOpening;
+            core.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
+            core.ServerCertificateErrorDetected += OnServerCertificateErrorDetected;
+            controller.MoveFocusRequested += OnMoveFocusRequested;
+
+            // the bridge runs before any script of the page (it only does something in the top frame)
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeBridgeScript.Source);
+        }
+
+        // ---- hosting -------------------------------------------------------------------------------------------------
+
+        private static void EnsureParkingWindow() {
+            if (parkingWindow != IntPtr.Zero && Win32.IsWindow(parkingWindow)) {
+                return;
+            }
+
+            // a visible (not minimized) top level window, far outside of the screen: the web views kept in it render normally, the user never sees it
+            parkingWindow = Win32.CreateWindowEx(Win32.WS_EX_TOOLWINDOW | Win32.WS_EX_NOACTIVATE, "Static", "WebViewControl parking window",
+                                                 Win32.WS_POPUP | Win32.WS_CLIPCHILDREN, -32000, -32000, 4096, 2560, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (parkingWindow == IntPtr.Zero) {
+                throw new InvalidOperationException("Could not create the window that hosts the web views until they are attached");
+            }
+            Win32.ShowWindow(parkingWindow, Win32.SW_SHOWNOACTIVATE);
+        }
+
+        public void SetHostBackgroundColor(Color color) {
+            hostBackground = color;
+        }
+
+        public (IntPtr handle, string descriptor) CreateHostHandle(IntPtr parent) {
+            Create(800, 600);
+
+            if (hostWindow == IntPtr.Zero || !Win32.IsWindow(hostWindow)) {
+                // Not WS_CLIPCHILDREN: the window paints its background under the web view, which shows until the web view draws its first frame
+                hostWindow = Win32.CreateWindowEx(0, HostWindowClass.NameFor(hostBackground ?? WebView.Settings.BackgroundColor), string.Empty, Win32.WS_CHILD | Win32.WS_VISIBLE | Win32.WS_CLIPSIBLINGS,
+                                                  0, 0, 1, 1, parent, IntPtr.Zero, Win32.GetModuleHandle(null), IntPtr.Zero);
+                if (hostWindow == IntPtr.Zero) {
+                    throw new InvalidOperationException("Could not create the window that hosts the web view");
+                }
+            }
+
+            isHostAttached = true;
+            UpdateWebViewParent();
+            return (hostWindow, "HWND");
+        }
+
+        public void OnHostBoundsChanged(double width, double height, double scaling) {
+            hostWidth = width;
+            hostHeight = height;
+            this.scaling = scaling > 0 ? scaling : 1.0;
+            UpdateWebViewParent();
+        }
+
+        public void OnHostDetached() {
+            isHostAttached = false;
+            if (!disposed) {
+                // the host window is destroyed with its parent: the web view must leave it first
+                UpdateWebViewParent();
+                if (hostWindow != IntPtr.Zero) {
+                    Win32.DestroyWindow(hostWindow);
+                    hostWindow = IntPtr.Zero;
+                }
+            }
+        }
+
+        private bool HostHasSize => hostWidth >= 1 && hostHeight >= 1;
+
+        /// <summary>
+        /// The web view is inside the avalonia host while the host has a size, and has the size of the host. Otherwise it is parked
+        /// and keeps the size it last had in a host, or the size it was preloaded with when it never had one (see the comment of <see cref="hostWindow"/>).
+        /// </summary>
+        private void UpdateWebViewParent() {
+            if (controller == null || core == null) {
+                return;
+            }
+
+            if (isHostAttached && HostHasSize && hostWindow != IntPtr.Zero) {
+                if (controller.ParentWindow != hostWindow) {
+                    controller.ParentWindow = hostWindow;
+                    controller.NotifyParentWindowPositionChanged();
+                }
+                lastHostScaling = scaling;
+                lastHostBounds = new Rectangle(0, 0, (int)Math.Round(hostWidth * scaling), (int)Math.Round(hostHeight * scaling));
+                controller.RasterizationScale = lastHostScaling;
+                controller.Bounds = lastHostBounds.Value;
+            } else {
+                if (controller.ParentWindow != parkingWindow) {
+                    controller.ParentWindow = parkingWindow;
+                }
+                controller.RasterizationScale = lastHostBounds.HasValue ? lastHostScaling : 1.0;
+                controller.Bounds = lastHostBounds ?? new Rectangle(0, 0, preloadWidth, preloadHeight);
+            }
+            controller.IsVisible = true;
+        }
+
+        // ---- state ---------------------------------------------------------------------------------------------------
+
+        public string Address => core?.Source;
+
+        public string Title => core?.DocumentTitle;
+
+        public bool CanGoBack => core != null && core.CanGoBack;
+
+        public bool CanGoForward => core != null && core.CanGoForward;
+
+        public bool IsLoading => isLoading;
+
+        public double ZoomFactor {
+            get => controller?.ZoomFactor ?? zoomFactor;
+            set {
+                zoomFactor = value;
+                if (controller != null) {
+                    controller.ZoomFactor = value;
+                }
+            }
+        }
+
+        public bool AreDeveloperToolsAllowed {
+            get => allowDeveloperTools;
+            set {
+                allowDeveloperTools = value;
+                if (core != null) {
+                    core.Settings.AreDevToolsEnabled = value;
+                }
+            }
+        }
+
+        // ---- navigation ----------------------------------------------------------------------------------------------
+
+        public void LoadUrl(string url) {
+            if (core == null) {
+                return;
+            }
+            if (!Uri.TryCreate(url, UriKind.Absolute, out _)) {
+                throw new ArgumentException($"Invalid url: {url}", nameof(url));
+            }
+            core.Navigate(url);
+        }
+
+        public void Reload(bool ignoreCache) {
+            if (core == null) {
+                return;
+            }
+            if (ignoreCache) {
+                CallProtocol("Page.reload", "{\"ignoreCache\":true}");
+            } else {
+                core.Reload();
+            }
+        }
+
+        public void GoBack() {
+            if (core != null && core.CanGoBack) {
+                core.GoBack();
+            }
+        }
+
+        public void GoForward() {
+            if (core != null && core.CanGoForward) {
+                core.GoForward();
+            }
+        }
+
+        public void RunScript(string script, Action<string> onError = null) {
+            if (core == null || disposed) {
+                return;
+            }
+            // results (and errors thrown while the script runs) are reported through the bridge. A script that cannot be parsed is not: the
+            // plain ExecuteScriptAsync answers "null" to it, the result object says that it failed
+            core.ExecuteScriptWithResultAsync(script).ContinueWith(t => {
+                if (t.IsFaulted) {
+                    ReportError(t.Exception);
+                } else if (t.IsCompletedSuccessfully && !t.Result.Succeeded && onError != null) {
+                    onError(t.Result.Exception?.Message ?? "The script could not be run");
+                }
+            }, CancellationToken.None, TaskContinuationOptions.NotOnCanceled, TaskScheduler.Default);
+        }
+
+        private void CallProtocol(string method, string parametersJson) {
+            core.CallDevToolsProtocolMethodAsync(method, parametersJson).ContinueWith(t => ReportError(t.Exception), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        }
+
+        // ---- developer tools -----------------------------------------------------------------------------------------
+
+        public void ShowDeveloperTools() {
+            AreDeveloperToolsAllowed = true;
+            core?.OpenDevToolsWindow();
+        }
+
+        public void CloseDeveloperTools() {
+            // WebView2 has no api to close the developer tools window, it is closed by the user
+        }
+
+        // ---- focus and edit commands ---------------------------------------------------------------------------------
+
+        public void Focus() {
+            controller?.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+        }
+
+        public void Cut() => PerformEditCommand("cut");
+
+        public void Copy() => PerformEditCommand("copy");
+
+        public void Paste() => PerformEditCommand("paste");
+
+        public void SelectAll() => PerformEditCommand("selectAll");
+
+        public void Undo() => PerformEditCommand("undo");
+
+        public void Redo() => PerformEditCommand("redo");
+
+        public void Delete() => PerformEditCommand("delete");
+
+        private void PerformEditCommand(string command) {
+            if (core == null) {
+                return;
+            }
+            // the editing commands of the browser (execCommand is not allowed to paste)
+            CallProtocol("Input.dispatchKeyEvent", $"{{\"type\":\"rawKeyDown\",\"commands\":[\"{command}\"]}}");
+        }
+
+        // ---- events from WebView2 (UI thread) ------------------------------------------------------------------------
+
+        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
+            Guard(() => {
+                // the full paths of the files that were dropped on the page (see NativeBridge.js): only the frames of the application
+                var files = e.AdditionalObjects;
+                if (files != null && files.Count > 0) {
+                    if (!IsTrustedFrame(e.Source)) {
+                        NativeTrace.Write("ignored dropped files from a frame that is not trusted: " + e.Source);
+                        return;
+                    }
+                    var paths = new List<string>();
+                    foreach (var file in files) {
+                        if (file is CoreWebView2File { Path: { Length: > 0 } path }) {
+                            paths.Add(path);
+                        }
+                    }
+                    owner.OnExternalFilesDropped(paths.ToArray());
+                    return;
+                }
+
+                var message = e.TryGetWebMessageAsString();
+                if (message != null) {
+                    // only the top document is bridged (NativeBridge.js enforces it on the page side, which a frame can skip), except
+                    // for the drag of files that is tracked in every frame
+                    if (!IsFromMainDocument(e.Source) && !(BridgeMessageFilter.IsFileDragMessage(message) && IsTrustedFrame(e.Source))) {
+                        NativeTrace.Write("ignored a message from a frame of another origin: " + e.Source);
+                        return;
+                    }
+                    owner.OnScriptMessage(message);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Whether a message was posted by a document of the origin of the top document (the frames of another origin cannot be trusted
+        /// to call the objects registered by the application).
+        /// </summary>
+        private bool IsFromMainDocument(string source) => BridgeMessageFilter.IsSameOrigin(source, core?.Source);
+
+        /// <summary>
+        /// Whether a frame can report the drag and drop of files: it has the origin of the top document or is served by the application.
+        /// </summary>
+        private bool IsTrustedFrame(string source) => BridgeMessageFilter.IsTrustedFrame(source, core?.Source, Schemes);
+
+        private static bool IsBackForward(CoreWebView2NavigationStartingEventArgs e) {
+            try {
+                return e.NavigationKind == CoreWebView2NavigationKind.BackOrForward;
+            } catch (Exception) {
+                return false; // a runtime that does not report it: the navigation is not known to be a history one
+            }
+        }
+
+        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            Guard(() => {
+                authenticationAttempts.Clear();
+                // what started it comes with the event (also the history navigations of the page: history.back(), the mouse buttons)
+                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: true, IsBackForward(e))) {
+                    e.Cancel = true;
+                    return;
+                }
+                isLoading = true;
+            });
+        }
+
+        private void OnFrameNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            Guard(() => {
+                if (owner.OnNavigating(e.Uri, "GET", isMainFrame: false, IsBackForward(e))) {
+                    e.Cancel = true;
+                }
+            });
+        }
+
+        private void OnContentLoading(object sender, CoreWebView2ContentLoadingEventArgs e) {
+            Guard(() => {
+                owner.OnAddressChanged(Address);
+                owner.OnNavigationCommitted(Address);
+            });
+        }
+
+        private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e) {
+            Guard(() => {
+                isLoading = false;
+                if (e.IsSuccess) {
+                    NotifyTitle();
+                    owner.OnNavigationFinished(Address);
+                } else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) { // canceled: a new navigation started, or the navigation was cancelled by the owner
+                    owner.OnNavigationFailed(Address, (int)e.WebErrorStatus, e.WebErrorStatus.ToString());
+                }
+            });
+        }
+
+        private void OnDocumentTitleChanged(object sender, object e) {
+            Guard(NotifyTitle);
+        }
+
+        private void NotifyTitle() {
+            var title = Title;
+            if (title != lastTitle) {
+                lastTitle = title;
+                owner.OnTitleChanged(title);
+            }
+        }
+
+        private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e) {
+            e.Handled = true; // never opens a window of the browser
+            Guard(() => owner.OnPopupRequested(e.Uri));
+        }
+
+        private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e) {
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                // the environments are dead: the views created from now on need new ones
+                ClearEnvironmentTasks();
+            }
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
+                             e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
+                var details = DescribeProcessFailure(e);
+                Guard(() => owner.OnProcessTerminated(reason, details));
+            } else {
+                // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
+                NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
+            }
+        }
+
+        private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e) {
+            var details = new StringBuilder($"kind {e.ProcessFailedKind}, reason {e.Reason}, exit code {e.ExitCode} (0x{e.ExitCode:X8})");
+            try {
+                if (!string.IsNullOrEmpty(e.ProcessDescription)) {
+                    details.Append($", process '{e.ProcessDescription}'");
+                }
+
+                // what the failed process was showing
+                var frames = e.FrameInfosForFailedProcess;
+                if (frames != null && frames.Count > 0) {
+                    details.Append(", frames [");
+                    details.Append(string.Join("; ", frames.Take(5).Select(frame => string.IsNullOrEmpty(frame.Name) ? frame.Source : frame.Name + " " + frame.Source)));
+                    details.Append(frames.Count > 5 ? $"; ... {frames.Count - 5} more]" : "]");
+                }
+
+                // the browser writes the crash dumps there (Crashpad), when it collects them
+                var userDataFolder = core?.Environment?.UserDataFolder;
+                if (!string.IsNullOrEmpty(userDataFolder)) {
+                    details.Append($", crash reports in '{Path.Combine(userDataFolder, "EBWebView", "Crashpad", "reports")}'");
+                }
+            } catch (Exception describeException) {
+                // the core can be gone already: what was collected is enough
+                details.Append($", (more details not available: {describeException.GetType().Name})");
+            }
+            return details.ToString();
+        }
+
+        private void OnScriptDialogOpening(object sender, CoreWebView2ScriptDialogOpeningEventArgs e) {
+            var deferral = e.GetDeferral();
+
+            // the page is blocked until the deferral completes: it must complete once, whatever the handler of the owner does
+            var answered = new OnceOnly();
+            void Finish(bool accepted, string text) {
+                if (!answered.TryEnter()) {
+                    return;
+                }
+                // the answer can come after the view was closed (and from any thread): the deferral is gone with the core by then
+                RunOnUIThread(() => {
+                    try {
+                        if (accepted) {
+                            e.ResultText = text ?? string.Empty;
+                            e.Accept();
+                        }
+                    } finally {
+                        deferral.Complete();
+                    }
+                });
+            }
+
+            Guard(() => {
+                var kind = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? JavascriptDialogKind.Prompt :
+                           e.Kind == CoreWebView2ScriptDialogKind.Confirm ? JavascriptDialogKind.Confirm : JavascriptDialogKind.Alert;
+
+                var handled = owner.OnJavascriptDialog(kind, e.Message, e.DefaultText, Finish);
+
+                if (!handled) {
+                    Finish(false, null); // dismissed
+                }
+            }, () => Finish(false, null)); // the handler of the owner failed: dismiss it
+        }
+
+        private void OnBasicAuthenticationRequested(object sender, CoreWebView2BasicAuthenticationRequestedEventArgs e) {
+            Guard(() => {
+                var uri = new Uri(e.Uri);
+                var key = $"{uri.Host}:{uri.Port}:{e.Challenge}";
+
+                // do not insist when the provided credentials were already rejected, it would loop forever
+                if (!authenticationAttempts.Add(key)) {
+                    e.Cancel = true;
+                    return;
+                }
+
+                NativeTrace.Write($"authentication requested by {uri.Host}:{uri.Port}");
+                if (owner.OnAuthenticationRequested(false, uri.Host, uri.Port, e.Challenge, out var userName, out var password)) {
+                    e.Response.UserName = userName ?? string.Empty;
+                    e.Response.Password = password ?? string.Empty;
+                } else {
+                    e.Cancel = true;
+                }
+            });
+        }
+
+        private void OnServerCertificateErrorDetected(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e) {
+            Guard(() => {
+                var host = new Uri(e.RequestUri).Host;
+                // AlwaysAllow is remembered for the host: only the views of the isolated environment (created ignoring the errors) may use it
+                var allow = ignoreCertificateErrors && owner.OnCertificateError(host);
+                e.Action = allow ? CoreWebView2ServerCertificateErrorAction.AlwaysAllow : CoreWebView2ServerCertificateErrorAction.Default;
+            });
+        }
+
+        private void OnMoveFocusRequested(object sender, CoreWebView2MoveFocusRequestedEventArgs e) {
+            // tab navigation reached the end of the page, give the focus back to the avalonia window
+            e.Handled = true;
+            Guard(() => {
+                if (hostWindow != IntPtr.Zero) {
+                    var root = Win32.GetAncestor(hostWindow, Win32.GA_ROOT);
+                    if (root != IntPtr.Zero) {
+                        Win32.SetFocus(root);
+                    }
+                }
+            });
+        }
+
+        // ---- resources -----------------------------------------------------------------------------------------------
+
+        private void OnWebResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e) {
+            var request = e.Request;
+            var url = request.Uri;
+            var method = request.Method ?? "GET";
+
+            var headers = new NameValueCollection();
+            foreach (var header in request.Headers) {
+                headers[header.Key] = header.Value;
+            }
+
+            var deferral = e.GetDeferral();
+            Guard(() => {
+                var resourceRequest = new WinResourceRequest(this, e, deferral, url, method, headers);
+
+                NativeTrace.Write($"resource requested: {method} {url}");
+
+                if (method.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase)) {
+                    // cors preflight, there is nothing to ask the owner
+                    resourceRequest.Complete(new ResourceResponse { StatusCode = 204 });
+                    return;
+                }
+
+                owner.OnResourceRequested(resourceRequest);
+            }, () => deferral.Complete());
+        }
+
+        internal void SendResponse(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, ResourceResponse response, byte[] content, string requestOrigin) {
+            try {
+                var status = response?.StatusCode ?? 404;
+                var headers = NativeResponseHeaders.Build(response, status, content.Length, requestOrigin);
+
+                var headersText = new StringBuilder();
+                foreach (var key in headers.AllKeys) {
+                    headersText.Append(key).Append(": ").Append(headers[key]).Append("\r\n");
+                }
+
+                NativeTrace.Write($"resource response: {status} {headers["Content-Type"]} {content.Length} bytes {url}");
+
+                var stream = content.Length > 0 ? new MemoryStream(content) : null;
+                args.Response = environment.CreateWebResourceResponse(stream, status, ((HttpStatusCode)status).ToString(), headersText.ToString());
+            } catch (Exception e) {
+                ReportError(e);
+            } finally {
+                deferral.Complete();
+            }
+        }
+
+        // ---- helpers -------------------------------------------------------------------------------------------------
+
+        /// <param name="onSkipped">Called (in the calling thread) when the action will never run because the browser was disposed</param>
+        internal void RunOnUIThread(Action action, Action onSkipped = null) {
+            if (disposed) {
+                onSkipped?.Invoke();
+                return;
+            }
+            if (UIThread.CheckAccess()) {
+                Guard(action);
+            } else {
+                UIThread.Post(() => {
+                    if (!disposed) {
+                        Guard(action);
+                    } else {
+                        onSkipped?.Invoke();
+                    }
+                });
+            }
+        }
+
+        /// <summary>
+        /// The handlers of WebView2 must not throw, forward the exceptions to the owner instead.
+        /// </summary>
+        private void Guard(Action action, Action onError = null) {
+            try {
+                action();
+            } catch (Exception e) {
+                ReportError(e);
+                onError?.Invoke();
+            }
+        }
+
+        internal void ReportError(Exception e) {
+            if (e == null) {
+                return;
+            }
+            try {
+                owner.OnError(e);
+            } catch {
+                // nothing else to do
+            }
+        }
+
+        /// <summary>
+        /// Unsubscribes from the web view and closes its controller (and so its browser process and window): when the view is disposed, and when
+        /// its creation failed half way, so that the next attempt does not start another one on top of it.
+        /// </summary>
+        private void ReleaseController() {
+            if (core != null) {
+                core.WebResourceRequested -= OnWebResourceRequested;
+                core.NavigationStarting -= OnNavigationStarting;
+                core.FrameNavigationStarting -= OnFrameNavigationStarting;
+                core.ContentLoading -= OnContentLoading;
+                core.NavigationCompleted -= OnNavigationCompleted;
+                core.DocumentTitleChanged -= OnDocumentTitleChanged;
+                core.NewWindowRequested -= OnNewWindowRequested;
+                core.ProcessFailed -= OnProcessFailed;
+                core.WebMessageReceived -= OnWebMessageReceived;
+                core.ScriptDialogOpening -= OnScriptDialogOpening;
+                core.BasicAuthenticationRequested -= OnBasicAuthenticationRequested;
+                core.ServerCertificateErrorDetected -= OnServerCertificateErrorDetected;
+                core.Stop();
+                core = null;
+            }
+
+            if (controller != null) {
+                controller.MoveFocusRequested -= OnMoveFocusRequested;
+                controller.Close();
+                controller = null;
+            }
+        }
+
+        public void Dispose() {
+            if (disposed) {
+                return;
+            }
+            disposed = true;
+            isInitialized = false;
+
+            ReleaseController();
+
+            if (hostWindow != IntPtr.Zero) {
+                Win32.DestroyWindow(hostWindow);
+                hostWindow = IntPtr.Zero;
+            }
+        }
+    }
+}
