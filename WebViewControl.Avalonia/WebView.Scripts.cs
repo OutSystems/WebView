@@ -191,8 +191,35 @@ namespace WebViewControl {
         // after a navigation must not reach a call of the new document
         private int documentGeneration;
 
+        // The calls of the page run in a thread that is not the UI thread (like the handlers of the CEF based control did), one after the other
+        // in the order the page made them, so slow handlers do not block the UI and the results that go through it.
+        private readonly object nativeCallsLock = new object();
+        private Task nativeCallsQueue = Task.CompletedTask;
+
+        private void EnqueueNativeCall(Action action) {
+            lock (nativeCallsLock) {
+                nativeCallsQueue = nativeCallsQueue.ContinueWith(_ => {
+                    try {
+                        action();
+                    } catch (Exception e) {
+                        // must not break the calls that follow
+                        NativeTrace.Write("a call from the page failed: " + e);
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+        }
+
         private void HandleNativeCall(int callId, string objectName, string methodName, string argumentsJson) {
             var generation = Volatile.Read(ref documentGeneration);
+            EnqueueNativeCall(() => {
+                if (isDisposing || generation != Volatile.Read(ref documentGeneration)) {
+                    return; // the document that made the call is gone
+                }
+                HandleNativeCallInQueue(generation, callId, objectName, methodName, argumentsJson);
+            });
+        }
+
+        private void HandleNativeCallInQueue(int generation, int callId, string objectName, string methodName, string argumentsJson) {
             NativeObject nativeObject;
             lock (nativeObjects) {
                 nativeObjects.TryGetValue(objectName ?? "", out nativeObject);
@@ -250,7 +277,13 @@ namespace WebViewControl {
                     CompleteNativeCall(callId, t);
                 }), TaskScheduler.Default);
             } else {
-                ResolveNativeCall(callId, result);
+                RunInUI(() => {
+                    if (generation != documentGeneration) {
+                        NativeTrace.Write($"call {callId} dropped: its document is gone");
+                        return;
+                    }
+                    ResolveNativeCall(callId, result);
+                });
             }
         }
 
@@ -286,14 +319,22 @@ namespace WebViewControl {
                 return;
             }
             NativeTrace.Write($"call {callId} resolved: {(json.Length > 120 ? json.Substring(0, 120) + "..." : json)}");
-            browser.RunScript($"window.__rv.resolve({callId},{json})");
+            RunInUI(() => {
+                if (!isDisposing && contextReady) {
+                    browser.RunScript($"window.__rv.resolve({callId},{json})");
+                }
+            });
         }
 
         private void RejectNativeCall(int callId, string message) {
             if (isDisposing || !contextReady) {
                 return;
             }
-            browser.RunScript($"window.__rv.reject({callId},{JavascriptSerializer.Serialize(message)})");
+            RunInUI(() => {
+                if (!isDisposing && contextReady) {
+                    browser.RunScript($"window.__rv.reject({callId},{JavascriptSerializer.Serialize(message)})");
+                }
+            });
         }
 
         // ---- messages from the page ----------------------------------------------------------------------------------
@@ -722,7 +763,7 @@ namespace WebViewControl {
         // ---- javascript errors ---------------------------------------------------------------------------------------
 
         private static readonly Regex V8StackFrameRegex = new Regex(@"at\s*(?<method>.*?)\s\(?(?<location>[^\s]+):(?<line>\d+):(?<column>\d+)", RegexOptions.Compiled);
-        private static readonly Regex JavascriptCoreStackFrameRegex = new Regex(@"^(?<method>[^@]*)@(?<location>.+):(?<line>\d+):(?<column>\d+)$", RegexOptions.Compiled);
+        private static readonly Regex JavascriptCoreStackFrameRegex = new Regex(@"^(?<method>[^@]*)@(?:(?<location>.+):(?<line>\d+):(?<column>\d+))?$", RegexOptions.Compiled);
 
         private static JavascriptException CreateJavascriptException(string name, string message, string stack, string evaluatedFunctionName) {
             var frames = new List<JavascriptStackFrame>();
@@ -737,7 +778,9 @@ namespace WebViewControl {
                     match = JavascriptCoreStackFrameRegex.Match(line.Trim());
                 }
                 if (match.Success) {
-                    frames.Add(new JavascriptStackFrame(match.Groups["method"].Value, match.Groups["location"].Value, int.Parse(match.Groups["column"].Value), int.Parse(match.Groups["line"].Value)));
+                    // WebKit gives no location to the frames of evaluated code (the function name is all there is)
+                    var hasPosition = match.Groups["line"].Success && match.Groups["column"].Success;
+                    frames.Add(new JavascriptStackFrame(match.Groups["method"].Value, match.Groups["location"].Value, hasPosition ? int.Parse(match.Groups["column"].Value) : 0, hasPosition ? int.Parse(match.Groups["line"].Value) : 0));
                 }
             }
 

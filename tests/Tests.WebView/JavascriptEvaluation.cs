@@ -71,9 +71,9 @@ namespace Tests.WebView {
                 Assert.AreEqual("Error: ups", exception.Message);
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
-                // the html is served from the local scheme of the web view (the cef based one reported about:blank)
-                StringAssert.IsMatch(@"^   at bar in (embedded|custom|local)://\S+:line \d+", stack.ElementAt(0));
-                StringAssert.IsMatch(@"^   at foo in (embedded|custom|local)://\S+:line \d+", stack.ElementAt(1));
+                // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
+                StringAssert.IsMatch(@"^   at bar( in (embedded|custom|local)://\S+:line \d+)?", stack.ElementAt(0));
+                StringAssert.IsMatch(@"^   at foo( in (embedded|custom|local)://\S+:line \d+)?", stack.ElementAt(1));
             });
         }
 
@@ -235,10 +235,10 @@ namespace Tests.WebView {
 
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
-                    // the html is served from the local scheme of the web view (the cef based one reported about:blank)
-                    StringAssert.IsMatch(@"^   at foo in (embedded|custom|local)://\S+:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
+                    StringAssert.IsMatch(@"^   at foo( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(0), "Found " + stack.ElementAt(0));
                     // the anonymous callback is named by the engine: <anonymous> by WebKit, eval by the V8 of WebView2 (the code comes from an evaluation)
-                    StringAssert.IsMatch(@"^   at (<anonymous>|eval) in (embedded|custom|local)://\S+:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    StringAssert.IsMatch(@"^   at (<anonymous>|eval)( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);
