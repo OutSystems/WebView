@@ -285,7 +285,7 @@ Chronological, with the way each one was verified.
 * **Windows** uses WebView2, see `WebViewControl.Avalonia/README.md` (WebView2 specifics).
 * **x64 Macs**: the code path (`objc_msgSend_stret` for struct returns) exists but was never executed.
 * **`ExternalResourceRequested` never fires**: `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
-  must use a custom scheme (see the UI Editor images plan in [11.3](#113-open-ui-editor-images)).
+  must use a custom scheme. `http(s)` resources still load from the network (see the UI Editor images in [11.3](#113-ui-editor-images)).
 * **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** are resolved natively ([4.1](#41-resources-embedded-custom-local)).
 * **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.
   **Downloads events are not raised** (they are marked obsolete).
@@ -420,16 +420,17 @@ No other C# change was needed: every `WebViewControl.*` type Studio uses (`Resou
 * Studio uses **Avalonia 11.3.22**; ReactView compiles against 11.0.10. Test with the Studio version when hosting behaviour matters.
 * The debug hot-reload (`DEV_SERVER_URI`) uses `ResourceHandler.Redirect`; it now works through the native redirect resolution.
 
-### 11.3 Open: UI Editor images
+### 11.3 UI Editor images
 
-`UIEditorViewAdapter` serves images through `ExternalResourceRequested` (intercepting the runtime server URLs set as `<base>` of the editor's content
-iframe), which cannot work on WKWebView. Proposed approach (not implemented):
+`UIEditorViewAdapter` subscribes `ExternalResourceRequested` to serve images from the module (the runtime server URLs set as `<base>` of the editor's
+content iframe), and that event never fires here. No change was needed: the requests go to the runtime server, which serves the published resources.
+Verified on macOS ARM64: the UI Editor shows a module image (`/TestApp/favicon.png`) and the custom fonts as the CefGlue based control did. Resource
+paths are case sensitive with both controls (`/TestApp/Favicon.png` is not found by either).
 
-1. ReactView: accept path style custom resource URLs (`custom://resource/<frame>/<path>`), so relative URLs resolve under a `<base>`.
-2. PhoenixIDE: give the editor a custom-scheme base URL that carries the real server URL in its path; serve it through `CustomResourceRequested`
-   (rebuild the real URL and call the existing `imageStreamRequested`), falling back to a normal HTTP fetch when the IDE has no stream.
-3. Already verified: a relative image under a `custom://` `<base>` in an iframe reaches the handler, and (with `IsSecurityDisabled`) such images do
-   not taint canvases (screenshots keep working).
+Not tested: a resource added or changed in the module and not yet published. `ExternalResourceRequested` served it from the module; here the editor
+can only show the published version. Serving it would need a custom scheme `<base>` for the editor whose **host** identifies the editor (root
+relative URLs such as `/TestApp/x.png` replace the whole base path, so the path cannot carry it), routed by ReactView to the application, which
+answers from the module and otherwise downloads from the server.
 
 ---
 
