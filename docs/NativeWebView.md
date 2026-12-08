@@ -74,7 +74,6 @@ Key design decisions:
 | `WebViewControl.Wpf/` | The WPF control. It compiles `WebViewControl.Avalonia/**/*.cs` by glob and hosts the WebView2 backend in an `HwndHost`. |
 | `SampleWebView.Avalonia/` | Sample application. |
 | `tests/Tests.WebView/` | NUnit tests (see [11](#11-building-testing-and-running)). |
-| `tests/TabSwitchRepro/` | Manual repro (tabs that host web views, with the native trace). |
 
 Inside `WebViewControl.Avalonia/`:
 
@@ -368,5 +367,4 @@ dotnet build WebViewControl.Avalonia/WebViewControl.Avalonia.csproj -p:Platform=
 ```
 
 * The live-browser suites on Windows run with `dotnet test`; the build agent needs the WebView2 Runtime (`tests/Tests.WebView/scripts/install-webview2-runtime.ps1`).
-* `tests/TabSwitchRepro` is a manual end to end repro: `WEBVIEW_NATIVE_TRACE=1 dotnet run --project tests/TabSwitchRepro` (a page that logs more than one size was resized by the host).
 * After repacking a package with the same version, delete the cached `webviewcontrol-avalonia-arm64/<version>` folder from the consuming repository's `packages/` folder before restoring.

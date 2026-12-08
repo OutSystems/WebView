@@ -27,8 +27,6 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
   - **Windows:** `dotnet test` (the tests start Avalonia in their own thread; `win-x64;win-arm64`). The WPF control has only been compiled, never run: say so instead of claiming it works.
   - The Windows build agent has no WebView2 Runtime: run `tests/Tests.WebView/scripts/install-webview2-runtime.ps1` (from the repository root) in a pipeline step before the tests. It downloads a **pinned** Fixed Version runtime (the one of the `Microsoft.Web.WebView2` package in `Directory.Packages.props`: update the script when the package changes) and sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`; cache its `-Destination` folder to avoid the 300 MB download.
   - A view that cannot be created fails the test with the reason after 40 seconds (`WebViewTestBase`), not with the 60 second timeout of the run.
-- `tests/TabSwitchRepro` is a manual end to end repro (not an NUnit test): it opens a second tab and switches tabs, and prints the sizes the pages were laid out with and the native trace.
-  `WEBVIEW_NATIVE_TRACE=1 dotnet run --project tests/TabSwitchRepro` (a page that logs more than one size was resized by the host).
 - No CI configuration is in the repository.
 
 ## Rules that are easy to break
