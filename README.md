@@ -10,13 +10,13 @@ WebView lets you embed web content in .NET apps without bundling a browser: it u
 
 | OS      | Web view    | x64 | ARM64 | Avalonia | WPF |
 |---------|-------------|-----|-------|----------|-----|
-| Windows | WebView2    | 🔘  | 🔘    | 🔘       | 🔘  |
-| macOS   | WKWebView   | 🔘  | ✔️     | ✔️        | ❌  |
+| Windows | WebView2    | ✔️   | ✔️     | ✔️        | 🔘  |
+| macOS   | WKWebView   | ✔️   | ✔️     | ✔️        | ❌  |
 | Linux   | -           | ❌  | ❌    | ❌       | ❌  |
 
 Linux was supported by the CEF based controls and is not anymore (the operating system has no web view that the control can use there): this is a breaking change.
 
-✔️ Supported and verified | 🔘 Implemented, not yet verified at runtime (Windows, WPF and x64 Macs were compiled but never run) | ❌ Not supported
+✔️ Supported and verified | 🔘 Implemented, not yet verified at runtime (WPF was compiled but never run) | ❌ Not supported
 
 Windows requires the Evergreen [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2) (preinstalled on Windows 11).
 See [WebViewControl.Avalonia/README.md](WebViewControl.Avalonia/README.md) and [docs/NativeWebView.md](docs/NativeWebView.md) for the design and the differences between the web views.

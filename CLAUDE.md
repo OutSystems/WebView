@@ -1,8 +1,7 @@
 # WebView
 
 .NET control that embeds the web view the OS already ships: WebView2 on Windows, WKWebView on macOS (no Chromium bundled). Avalonia and WPF controls
-share the same sources. See `README.md`, `WebViewControl.Avalonia/README.md` and `docs/NativeWebView.md` (the design; parts of it are written for the
-ReactView repository, its header says which names are historical).
+share the same sources. See `README.md`, `WebViewControl.Avalonia/README.md` and `docs/NativeWebView.md` (the design).
 
 ## Layout
 
@@ -25,7 +24,7 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
   - **macOS:** Avalonia has to run in the main thread of the process, which the test host of `dotnet test` does not give (there these tests are skipped, with a message). Run them with
     `dotnet run --project tests/Tests.WebView` (NUnitLite arguments go after `--`, for example `-- --where "class == Tests.WebView.LoadTests"`): `Program.cs` starts Avalonia in the
     main thread and runs the tests in another one. The whole suite takes a few seconds.
-  - **Windows:** `dotnet test` (the tests start Avalonia in their own thread; `win-x64;win-arm64`). Windows, WPF and x64 Mac code has only been compiled, never run: say so instead of claiming it works.
+  - **Windows:** `dotnet test` (the tests start Avalonia in their own thread; `win-x64;win-arm64`). The WPF control has only been compiled, never run: say so instead of claiming it works.
   - The Windows build agent has no WebView2 Runtime: run `tests/Tests.WebView/scripts/install-webview2-runtime.ps1` (from the repository root) in a pipeline step before the tests. It downloads a **pinned** Fixed Version runtime (the one of the `Microsoft.Web.WebView2` package in `Directory.Packages.props`: update the script when the package changes) and sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`; cache its `-Destination` folder to avoid the 300 MB download.
   - A view that cannot be created fails the test with the reason after 40 seconds (`WebViewTestBase`), not with the 60 second timeout of the run.
 - `tests/TabSwitchRepro` is a manual end to end repro (not an NUnit test): it opens a second tab and switches tabs, and prints the sizes the pages were laid out with and the native trace.
@@ -51,9 +50,9 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
 - **WPF supports one UI thread** (`UIThread.Capture` refuses a view created in another one).
 - Disposal: abort the pending scripts as soon as it starts (`InnerDispose`), or a pending call that awaits a script never ends.
 
-- **`internal` members are used from other repositories.** `InternalsVisibleTo` grants access to `ReactViewControl` / `ReactViewControl.Avalonia` (the ReactView repository, which
-  calls for example `WebView.InitializeBrowser`) and `Tests.ReactView`. "No caller in this repository" does not mean unused: search `~/Documents/Git/ReactView` before removing or renaming
-  an internal member, or the failure is a `MissingMethodException` when Studio starts.
+- **`internal` members are used from other repositories.** `InternalsVisibleTo` (see `Properties/AssemblyInfo.cs`) grants other assemblies access, for example to `WebView.InitializeBrowser`.
+  "No caller in this repository" does not mean unused: check who the `InternalsVisibleTo` assemblies are, and search their repositories, before removing or renaming
+  an internal member, or the failure is a `MissingMethodException` when an application starts.
 
 ## Conventions
 

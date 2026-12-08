@@ -348,7 +348,7 @@ namespace WebViewControl {
         }
 
         /// <summary>
-        /// Creates the native web view ahead of time, with an initial size (ReactViewControl, which has access to the internals, preloads its views with it).
+        /// Creates the native web view ahead of time, with an initial size (used through InternalsVisibleTo by libraries that preload their views).
         /// </summary>
         internal void InitializeBrowser(int initialWidth, int initialHeight) {
             EnsureBrowserCreated(initialWidth, initialHeight);

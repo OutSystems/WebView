@@ -116,7 +116,7 @@
 })();
 
 // Drag and drop diagnostics: they only exist while tracing (WEBVIEW_NATIVE_TRACE=1), nothing is registered otherwise (the keys and the data that
-// are dropped are logged). Runs in every frame (the bridge below only runs in the top frame): view frames of ReactView are iframes.
+// are dropped are logged). Runs in every frame (the bridge below only runs in the top frame): pages that show their views in iframes need it in every frame.
 (function () {
     if (!window.__rvTrace) {
         return;

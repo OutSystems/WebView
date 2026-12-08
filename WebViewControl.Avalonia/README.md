@@ -4,12 +4,12 @@ Avalonia `WebView` control that renders using the **web view of the operating sy
 
 | OS      | Engine      | Status |
 |---------|-------------|--------|
-| macOS   | `WKWebView` | supported. Verified on ARM64; the x64 code path (different Objective-C struct-return ABI) is implemented but **not yet tested** |
-| Windows | `WebView2`  | implemented (`Windows/WinBrowser.cs`, Evergreen WebView2 Runtime required); **not yet verified at runtime** |
+| macOS   | `WKWebView` | supported. Verified on ARM64 and x64 |
+| Windows | `WebView2`  | supported (`Windows/WinBrowser.cs`, Evergreen WebView2 Runtime required). Verified with the Avalonia control |
 | Linux   | -           | not supported |
 
-It exposes the same API (same `WebViewControl` namespace and type names) as the `WebViewControl-Avalonia` package that `ReactViewControl.Avalonia`
-used before, so the code of ReactView, the sample and the tests did not need to change (apart from a few `#if NATIVE_WEBVIEW` blocks in ReactView, see below).
+It exposes the same API (same `WebViewControl` namespace and type names) as the CefGlue based `WebViewControl-Avalonia` package it replaces, so applications
+that used that package keep compiling (a few members changed, see the root README).
 
 ## Why
 
@@ -47,7 +47,7 @@ Things that behave differently or are not available (yet):
   application event loop while waiting, because WKWebView only delivers results through the UI thread. Prefer the async variants.
 * `ExternalResourceRequested`: `http(s)` requests cannot be intercepted by WKWebView, so it never fires.
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
-* `IsSecurityDisabled` (set by ReactView on every view) disables WebKit's same origin policy, as `--disable-web-security` did with cef:
+* `IsSecurityDisabled` disables WebKit's same origin policy, as `--disable-web-security` did with cef:
   cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. It must be set before the browser is
   initialized. Without it, such requests fail with WebKit's generic `Load failed` error.
 * `ResourceHandler.Redirect`: WKWebView does not follow redirects of custom schemes, so the redirect is resolved natively and its content is served
@@ -64,7 +64,7 @@ Things that behave differently or are not available (yet):
 * **Resource types**: `ResourceRequest.ResourceType` is always set on Windows; on macOS it is taken from the fetch metadata of the request when WebKit sends it,
   and is `Unknown` otherwise.
 * JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
-* Keyboard events go directly to the native view (they do not pass through Avalonia). `ReactView` discards them inside the page while disabled.
+* Keyboard events go directly to the native view (they do not pass through Avalonia). While keyboard input is disabled (`IsKeyboardInputDisabled`) the page discards them.
 * `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` are accepted but ignored on every OS. On macOS the command line switches and `CachePath` are ignored too (WKWebView controls
   its storage location; with `PersistCache = false` a non persistent store shared by all the views is used); on Windows the switches are passed to the browser process and `CachePath` is the user data folder (see below).
 * `Settings.UserAgent` and `EnableVideoAutoplay` are applied on a best-effort basis (not covered by checks); `ZoomPercentage` maps to `WKWebView.pageZoom` on macOS.
@@ -88,7 +88,7 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 
 The `WebViewControl-Avalonia-RemoteDebugSupport` and `WebViewControl-WPF-RemoteDebugSupport` packages (configuration `ReleaseAvaloniaRemoteDebugSupport`, which defines `REMOTE_DEBUG_SUPPORT`) read the
 `WEBVIEW_REMOTE_DEBUGGING_PORT` environment variable and pass `--remote-debugging-port` to WebView2, so a Chrome DevTools Protocol client (Edge, Chrome, the Chrome debugger adapter...) can attach
-at `http://localhost:<port>`. Every browser process has its own port, and the views with web security disabled (`IsSecurityDisabled`, which ReactView sets on every view) or ignoring certificate
+at `http://localhost:<port>`. Every browser process has its own port, and the views with web security disabled (`IsSecurityDisabled`) or ignoring certificate
 errors get their own browser process: the port is used as is for the plain views, +1 without web security, +2 ignoring certificate errors and +3 for both (the `WEBVIEW_NATIVE_TRACE=1` trace prints the
 port of each one). A `remote-debugging-port` switch added with `GlobalSettings.AddCommandLineSwitch` takes precedence. Not available on macOS: WKWebView has no CDP (use Safari's Web Inspector).
 Written for WebView2, not yet run on Windows.
@@ -112,9 +112,4 @@ Written for WebView2, not yet run on Windows.
 
 ## WPF
 
-`WebViewControl.Wpf` shares these sources and the WebView2 backend (hosted in an `HwndHost`, so the usual HWND "airspace" limits apply: nothing can be drawn over the web view). It is built on Windows only and has not been run yet.
-
-## `#if NATIVE_WEBVIEW`
-
-`ReactViewControl.Avalonia` (in the ReactView repository, not in this one) defines `NATIVE_WEBVIEW`. The sources of ReactView shared with the WPF version have three small conditional blocks:
-the `CefKeyEvent` handler (keyboard blocking is done inside the page instead) and the synchronous wait of `ExecutionEngine.EvaluateMethod<T>`.
+`WebViewControl.Wpf` shares these sources and the WebView2 backend (hosted in an `HwndHost`, so the usual HWND "airspace" limits apply: nothing can be drawn over the web view). It is built on Windows only and has not been run yet (the WebView2 backend it uses is the one verified with the Avalonia control).

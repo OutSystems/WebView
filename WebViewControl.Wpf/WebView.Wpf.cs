@@ -10,7 +10,7 @@ namespace WebViewControl {
     partial class WebView {
 
         /// <summary>
-        /// The element that has the keyboard focus when the view is focused (used by ReactViewControl, through InternalsVisibleTo).
+        /// The element that has the keyboard focus when the view is focused (used through InternalsVisibleTo by libraries built on this control).
         /// </summary>
         internal IInputElement FocusableElement => host;
 

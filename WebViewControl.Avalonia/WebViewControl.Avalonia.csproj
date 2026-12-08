@@ -40,7 +40,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!--When we upload Avalonia here, we should increase the version of both WebViewControl.Avalonia as well as ReactViewControl.Avalonia-->
     <PackageReference Include="Avalonia" />
   </ItemGroup>
 

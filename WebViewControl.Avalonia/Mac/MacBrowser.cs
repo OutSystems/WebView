@@ -157,7 +157,7 @@ namespace WebViewControl.Native.Mac {
                 Send(userContentController, Sel("addUserScript:"), userScript);
                 Release(userScript);
 
-                // reports the "accept" of the file inputs, in every frame (the view of ReactView is an iframe)
+                // reports the "accept" of the file inputs, in every frame (the content of a page can be an iframe)
                 var acceptScript = Send(Send(Cls("WKUserScript"), Sel("alloc")), Sel("initWithSource:injectionTime:forMainFrameOnly:"), NSString(FileAcceptFilter.Script), 0L, (byte)0);
                 Send(userContentController, Sel("addUserScript:"), acceptScript);
                 Release(acceptScript);
@@ -560,7 +560,7 @@ namespace WebViewControl.Native.Mac {
             if (RespondsTo(webView, selector)) {
                 Send(webView, Sel(selector), IntPtr.Zero);
             } else {
-                // the command runs in the frame that has the focus (the view of ReactView is an iframe): the main frame hands it down
+                // the command runs in the frame that has the focus (the content of a page can be an iframe): the main frame hands it down
                 RunScript($"window.__rvFrameFlags && window.__rvFrameFlags.execCommand('{editCommand}')");
             }
         }
