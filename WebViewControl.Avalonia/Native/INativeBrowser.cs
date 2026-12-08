@@ -213,6 +213,12 @@ namespace WebViewControl.Native {
         /// </summary>
         void SetHostBackgroundColor(System.Drawing.Color color) { }
 
+        /// <summary>
+        /// Tells the browser that the file dialogs of the pages are disabled (or enabled again). Optional: a browser that is asked by
+        /// the engine for each dialog (macOS) reads <see cref="INativeBrowserOwner.FileDialogsDisabled"/> then and needs nothing here.
+        /// </summary>
+        void SetFileDialogsDisabled(bool disabled) { }
+
         string Address { get; }
         string Title { get; }
         bool CanGoBack { get; }

@@ -572,6 +572,16 @@ namespace WebViewControl.Native.Mac {
         /// </summary>
         internal FileAcceptFilter LastFileAcceptFilter { get; private set; } = FileAcceptFilter.Parse(null);
 
+        /// <summary>
+        /// Gives the accept filter that was reported for the panel that is about to be shown, and forgets it: each panel is preceded by
+        /// its own report, so a panel that has none (an input that could not be seen) is not limited by the filter of an earlier one.
+        /// </summary>
+        internal FileAcceptFilter TakeLastFileAcceptFilter() {
+            var filter = LastFileAcceptFilter;
+            LastFileAcceptFilter = FileAcceptFilter.Parse(null);
+            return filter;
+        }
+
         internal void OnScriptMessage(string json, bool isMainFrame) {
             if (json == null) {
                 return;

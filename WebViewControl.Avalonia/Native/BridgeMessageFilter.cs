@@ -47,6 +47,15 @@ namespace WebViewControl.Native {
         }
 
         /// <summary>
+        /// Whether a message posted by a frame reaches the registered objects: only the documents of the origin of the top document are
+        /// bridged (the frames of another origin cannot be trusted to call them), except for the drag of files, which is tracked in every frame
+        /// that is trusted.
+        /// </summary>
+        public static bool ShouldBridge(string message, string source, string topDocument, string[] applicationSchemes) {
+            return IsSameOrigin(source, topDocument) || (IsFileDragMessage(message) && IsTrustedFrame(source, topDocument, applicationSchemes));
+        }
+
+        /// <summary>
         /// Whether the message is the one that reports that files are being dragged over the page.
         /// </summary>
         public static bool IsFileDragMessage(string message) {
@@ -60,6 +69,59 @@ namespace WebViewControl.Native {
             } catch (JsonException) {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Parses a message of the page. False when it is not valid JSON or not an object: the page can post anything.
+        /// </summary>
+        public static bool TryParseMessage(string json, out JsonDocument document) {
+            document = null;
+            if (json == null) {
+                return false;
+            }
+            try {
+                var parsed = JsonDocument.Parse(json);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object) {
+                    parsed.Dispose();
+                    return false;
+                }
+                document = parsed;
+                return true;
+            } catch (JsonException) {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Reads a string property of a message (false when it is missing or is not a string).
+        /// </summary>
+        public static bool TryGetString(JsonElement message, string name, out string value) {
+            value = null;
+            if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty(name, out var element) || element.ValueKind != JsonValueKind.String) {
+                return false;
+            }
+            value = element.GetString();
+            return true;
+        }
+
+        /// <summary>
+        /// Reads an integer property of a message (false when it is missing or is not an integer).
+        /// </summary>
+        public static bool TryGetInt32(JsonElement message, string name, out int value) {
+            value = 0;
+            return message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out value);
+        }
+
+        /// <summary>
+        /// Reads a boolean property of a message (false when it is missing or is not a boolean).
+        /// </summary>
+        public static bool TryGetBoolean(JsonElement message, string name, out bool value) {
+            value = false;
+            if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty(name, out var element) || (element.ValueKind != JsonValueKind.True && element.ValueKind != JsonValueKind.False)) {
+                return false;
+            }
+            value = element.GetBoolean();
+            return true;
         }
 
         /// <summary>

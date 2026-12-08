@@ -116,9 +116,9 @@ namespace WebViewControl.Native.Win {
         // own environment (and user data folder: WebView2 demands the same options for every environment on a folder).
         // The decision to accept a certificate error is remembered by WebView2 for the host, for every view of the same profile: the views
         // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
-        private static readonly Dictionary<EnvironmentKey, Task<CoreWebView2Environment>> environmentTasks = new Dictionary<EnvironmentKey, Task<CoreWebView2Environment>>();
-        // the UI thread the environments belong to
-        private static Thread environmentsThread;
+        // (the environments belong to the UI thread that created them: a WebView2 environment is used from its thread. The views of another
+        // UI thread, which WPF accepts once the previous is gone, start their own)
+        private static readonly KeyedTaskCache<EnvironmentKey, CoreWebView2Environment> environments = new KeyedTaskCache<EnvironmentKey, CoreWebView2Environment>(CreateEnvironmentAsync);
 
         internal readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
 
@@ -260,36 +260,11 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) {
-            lock (environmentTasks) {
-                // the environments belong to the UI thread that created them (a WebView2 environment is used from its thread): the views of another UI thread
-                // (WPF accepts a new one once the previous is gone) start their own
-                var thread = Thread.CurrentThread;
-                if (environmentsThread != thread) {
-                    environmentTasks.Clear();
-                    environmentsThread = thread;
-                }
-                if (!environmentTasks.TryGetValue(key, out var task)) {
-                    task = CreateEnvironmentAsync(key);
-                    environmentTasks[key] = task;
-                }
-                return task;
-            }
-        }
+        private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) => environments.Get(key, Thread.CurrentThread);
 
-        private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) {
-            lock (environmentTasks) {
-                if (environmentTasks.TryGetValue(key, out var current) && current == task) {
-                    environmentTasks.Remove(key);
-                }
-            }
-        }
+        private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) => environments.Remove(key, task);
 
-        private static void ClearEnvironmentTasks() {
-            lock (environmentTasks) {
-                environmentTasks.Clear();
-            }
-        }
+        private static void ClearEnvironmentTasks() => environments.Clear();
 
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
             var settings = WebView.Settings;
@@ -433,7 +408,11 @@ namespace WebViewControl.Native.Win {
         }
 
         private static bool IsInUse(string folder) {
-            var lockFile = Path.Combine(folder, "lockfile");
+            // WebView2 keeps its profile (and the lock file that the browser process holds while it runs) in the EBWebView folder of the user data folder
+            return IsLockFileHeld(Path.Combine(folder, "EBWebView", "lockfile")) || IsLockFileHeld(Path.Combine(folder, "lockfile"));
+        }
+
+        private static bool IsLockFileHeld(string lockFile) {
             if (!File.Exists(lockFile)) {
                 return false;
             }
@@ -493,6 +472,22 @@ namespace WebViewControl.Native.Win {
 
             // the bridge runs before any script of the page (it only does something in the top frame)
             await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeBridgeScript.Source);
+
+            SetFileDialogsDisabled(owner.FileDialogsDisabled);
+        }
+
+        /// <summary>
+        /// WebView2 has no event for the file chooser, so the engine is asked through the DevTools protocol not to open it: the choosers of
+        /// the pages (an input, a label, showPicker) are then suppressed by the browser itself and the page cannot turn that off.
+        /// The script of the bridge stays as a second barrier, and the only one for the pickers of the File System Access API.
+        /// </summary>
+        public void SetFileDialogsDisabled(bool disabled) {
+            if (core == null || disposed) {
+                return;
+            }
+            // (the protocol calls of a session are handled in order)
+            CallProtocol("Page.enable", "{}");
+            CallProtocol("Page.setInterceptFileChooserDialog", "{\"enabled\":" + (disabled ? "true" : "false") + "}");
         }
 
         // ---- hosting -------------------------------------------------------------------------------------------------
@@ -655,16 +650,25 @@ namespace WebViewControl.Native.Win {
             // results (and errors thrown while the script runs) are reported through the bridge. A script that cannot be parsed is not: the
             // plain ExecuteScriptAsync answers "null" to it, the result object says that it failed
             core.ExecuteScriptWithResultAsync(script).ContinueWith(t => {
-                if (t.IsFaulted) {
-                    ReportError(t.Exception);
-                } else if (t.IsCompletedSuccessfully && !t.Result.Succeeded && onError != null) {
-                    onError(t.Result.Exception?.Message ?? "The script could not be run");
-                }
+                // (the owner is called back in the UI thread, the continuation runs in the thread pool)
+                RunOnUIThread(() => {
+                    if (t.IsFaulted) {
+                        var error = t.Exception.GetBaseException();
+                        if (onError != null) {
+                            // whoever waits for the result is told: it would wait for the timeout otherwise
+                            onError(error.Message);
+                        } else {
+                            ReportError(error);
+                        }
+                    } else if (t.IsCompletedSuccessfully && !t.Result.Succeeded && onError != null) {
+                        onError(t.Result.Exception?.Message ?? "The script could not be run");
+                    }
+                });
             }, CancellationToken.None, TaskContinuationOptions.NotOnCanceled, TaskScheduler.Default);
         }
 
         private void CallProtocol(string method, string parametersJson) {
-            core.CallDevToolsProtocolMethodAsync(method, parametersJson).ContinueWith(t => ReportError(t.Exception), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            core.CallDevToolsProtocolMethodAsync(method, parametersJson).ContinueWith(t => RunOnUIThread(() => ReportError(t.Exception)), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
 
         // ---- developer tools -----------------------------------------------------------------------------------------
@@ -731,7 +735,7 @@ namespace WebViewControl.Native.Win {
                 if (message != null) {
                     // only the top document is bridged (NativeBridge.js enforces it on the page side, which a frame can skip), except
                     // for the drag of files that is tracked in every frame
-                    if (!IsFromMainDocument(e.Source) && !(BridgeMessageFilter.IsFileDragMessage(message) && IsTrustedFrame(e.Source))) {
+                    if (!BridgeMessageFilter.ShouldBridge(message, e.Source, core?.Source, Schemes)) {
                         NativeTrace.Write("ignored a message from a frame of another origin: " + e.Source);
                         return;
                     }
@@ -739,12 +743,6 @@ namespace WebViewControl.Native.Win {
                 }
             });
         }
-
-        /// <summary>
-        /// Whether a message was posted by a document of the origin of the top document (the frames of another origin cannot be trusted
-        /// to call the objects registered by the application).
-        /// </summary>
-        private bool IsFromMainDocument(string source) => BridgeMessageFilter.IsSameOrigin(source, core?.Source);
 
         /// <summary>
         /// Whether a frame can report the drag and drop of files: it has the origin of the top document or is served by the application.

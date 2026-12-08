@@ -59,20 +59,21 @@ namespace WebViewControl.Native {
 
         /// <summary>
         /// Runs a slice of the application's event loop, see <see cref="WebView.WaitForResult{T}"/>.
+        /// False when the application is quitting, and waiting for anything else is pointless.
         /// </summary>
-        public static void ProcessEvents(int milliseconds) {
+        public static bool ProcessEvents(int milliseconds) {
             var processed = false;
             ProcessPlatformEvents(milliseconds, ref processed);
             if (processed) {
-                return;
+                return true;
             }
 #if WEBVIEW2
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-                WinEventLoop.ProcessEvents(milliseconds);
-                return;
+                return WinEventLoop.ProcessEvents(milliseconds);
             }
 #endif
             System.Threading.Thread.Sleep(milliseconds);
+            return true;
         }
     }
 }

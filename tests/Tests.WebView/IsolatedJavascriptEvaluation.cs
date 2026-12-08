@@ -213,8 +213,8 @@ namespace Tests.WebView {
                 await Load("<html><body></body></html>");
 
                 Assert.Throws<NotSupportedException>(() => TargetView.LoadUrl("about:blank", "test"));
-                AssertProtectedThrowsNotSupported("ExecuteScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
-                AssertProtectedThrowsNotSupported("EvaluateScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
+                await AssertProtectedThrowsNotSupported("ExecuteScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
+                await AssertProtectedThrowsNotSupported("EvaluateScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
             });
         }
 
@@ -240,13 +240,21 @@ namespace Tests.WebView {
             });
         }
 
-        private void AssertProtectedThrowsNotSupported(string method, string function, string frameName, object[] arguments) {
+        // the methods that return a task fail the task, the others throw
+        private async Task AssertProtectedThrowsNotSupported(string method, string function, string frameName, object[] arguments) {
             var info = typeof(WebViewControl.WebView).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             Assert.IsNotNull(info, method);
             var closed = info.IsGenericMethodDefinition ? info.MakeGenericMethod(typeof(int)) : info;
 
-            var exception = Assert.Throws<System.Reflection.TargetInvocationException>(() => closed.Invoke(TargetView, new object[] { function, frameName, arguments }));
-            Assert.IsInstanceOf<NotSupportedException>(exception.InnerException);
+            object result = null;
+            try {
+                result = closed.Invoke(TargetView, new object[] { function, frameName, arguments });
+            } catch (System.Reflection.TargetInvocationException e) {
+                Assert.IsInstanceOf<NotSupportedException>(e.InnerException);
+                return;
+            }
+            Assert.IsInstanceOf<Task>(result, method + " must throw or fail the task it returns");
+            await Assertions.AssertThrows<NotSupportedException>(async () => await (Task)result);
         }
     }
 }

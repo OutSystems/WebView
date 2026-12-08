@@ -24,9 +24,11 @@ namespace WebViewControl.Native.Mac {
         }
     };
 
-    // a click on the input itself (e.g. through a label)
+    // a click on the input itself (e.g. through a label). For an input inside a shadow root the target of the event is the host of
+    // the root: the real target is the first element of the composed path
     document.addEventListener('click', function (e) {
-        var input = e.target;
+        var path = e.composedPath ? e.composedPath() : [];
+        var input = path.length > 0 ? path[0] : e.target;
         if (input && input.tagName === 'INPUT' && input.type === 'file') {
             report(input);
         }

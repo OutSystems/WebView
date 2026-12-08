@@ -49,6 +49,10 @@ namespace WebViewControl {
 
         // scripts wait until the javascript context of the document exists. Both collections are guarded by the pendingScripts lock.
         private readonly Queue<ScriptTask> pendingScripts = new Queue<ScriptTask>();
+
+        // why the native web view could not be created (guarded by pendingScripts): the scripts that come after it fail with the same reason
+        // instead of waiting for a web view that is not coming, until the timeout and with a message that hides the cause
+        private Exception creationFailure;
         private readonly Dictionary<int, ScriptTask> runningEvaluations = new Dictionary<int, ScriptTask>();
         private int nextEvaluationId = 1;
         private bool flushScheduled;
@@ -372,14 +376,37 @@ namespace WebViewControl {
 
             NativeTrace.Write("message from page: " + (json.Length > 300 ? json.Substring(0, 300) + "..." : json));
 
-            using (var document = JsonDocument.Parse(json)) {
+            // (the page is not trusted: a message that is not what the bridge posts is dropped, it must not become an exception of the host)
+            if (!BridgeMessageFilter.TryParseMessage(json, out var document)) {
+                NativeTrace.Write("message from page dropped: it is not a JSON object");
+                return;
+            }
+
+            using (document) {
                 var message = document.RootElement;
-                switch (message.GetProperty("t").GetString()) {
+                if (!BridgeMessageFilter.TryGetString(message, "t", out var type)) {
+                    NativeTrace.Write("message from page dropped: it has no type");
+                    return;
+                }
+
+                // a missing field is "", the text of an error or of the console can be anything
+                string Text(string name) => BridgeMessageFilter.TryGetString(message, name, out var text) ? text : string.Empty;
+
+                switch (type) {
                     case "ctx":
+                        // (only a page that says so forbids eval)
+                        pageForbidsEval = BridgeMessageFilter.TryGetBoolean(message, "eval", out var evalAllowed) && !evalAllowed;
                         HandleContextCreated();
                         break;
                     case "call":
-                        HandleNativeCall(message.GetProperty("id").GetInt32(), message.GetProperty("obj").GetString(), message.GetProperty("method").GetString(), message.GetProperty("args").GetString());
+                        if (BridgeMessageFilter.TryGetInt32(message, "id", out var callId) &&
+                            BridgeMessageFilter.TryGetString(message, "obj", out var objectName) &&
+                            BridgeMessageFilter.TryGetString(message, "method", out var methodName) &&
+                            BridgeMessageFilter.TryGetString(message, "args", out var arguments)) {
+                            HandleNativeCall(callId, objectName, methodName, arguments);
+                        } else {
+                            NativeTrace.Write("call from page dropped: it is malformed");
+                        }
                         break;
                     case "filedrag":
                         // the paths are filled in when the files are dropped
@@ -391,13 +418,17 @@ namespace WebViewControl {
                         }
                         break;
                     case "bind":
-                        HandleBindRequest(message.GetProperty("name").GetString());
+                        if (BridgeMessageFilter.TryGetString(message, "name", out var bindName)) {
+                            HandleBindRequest(bindName);
+                        } else {
+                            NativeTrace.Write("bind from page dropped: it is malformed");
+                        }
                         break;
                     case "res":
                         HandleScriptResult(message);
                         break;
                     case "jserr":
-                        ForwardUnhandledAsyncException(CreateJavascriptException(message.GetProperty("name").GetString(), message.GetProperty("message").GetString(), message.GetProperty("stack").GetString(), null), frameName: string.Empty);
+                        ForwardUnhandledAsyncException(CreateJavascriptException(Text("name"), Text("message"), Text("stack"), null), frameName: string.Empty);
                         break;
                     case "f12":
                         if (AllowDeveloperTools) {
@@ -405,15 +436,17 @@ namespace WebViewControl {
                         }
                         break;
                     case "console":
-                        NativeTrace.Write($"[js {message.GetProperty("level").GetString()}] {message.GetProperty("text").GetString()}");
+                        NativeTrace.Write($"[js {Text("level")}] {Text("text")}");
                         break;
                 }
             }
         }
 
         private void HandleScriptResult(JsonElement message) {
-            var id = message.GetProperty("id").GetInt32();
-            var success = message.GetProperty("ok").GetBoolean();
+            if (!BridgeMessageFilter.TryGetInt32(message, "id", out var id) || !BridgeMessageFilter.TryGetBoolean(message, "ok", out var success)) {
+                NativeTrace.Write("result from page dropped: it is malformed");
+                return;
+            }
             // (a malformed message must not leave the evaluation waiting: "v" can be missing)
             message.TryGetProperty("v", out var value);
 
@@ -527,6 +560,7 @@ namespace WebViewControl {
         private void FailPendingWork(Exception error) {
             ScriptTask[] pending;
             lock (pendingScripts) {
+                creationFailure = error;
                 pending = pendingScripts.ToArray();
                 pendingScripts.Clear();
             }
@@ -534,6 +568,12 @@ namespace WebViewControl {
                 task.Completion?.TrySetException(error);
             }
             AbortRunningEvaluations(error);
+        }
+
+        private void ClearCreationFailure() {
+            lock (pendingScripts) {
+                creationFailure = null;
+            }
         }
 
         private void AbortPendingScripts() {
@@ -557,6 +597,11 @@ namespace WebViewControl {
                     return null;
                 }
                 task = new ScriptTask(script, functionName, awaitResult);
+                if (creationFailure != null) {
+                    // (a script that does not wait for a result has nobody to tell: the failure was already reported)
+                    task.Completion?.TrySetException(creationFailure);
+                    return task;
+                }
                 pendingScripts.Enqueue(task);
                 if (flushScheduled) {
                     return task;
@@ -632,14 +677,19 @@ namespace WebViewControl {
         //    (the platforms do not all tell the caller that a script could not be parsed, the call would end in a timeout);
         //  - the sourceURL gives the functions of the script the url of the page in the stack traces, instead of <anonymous> (v8).
         // The script is placed in the first line, so that the line numbers of the stack are the ones of the script.
-        private static string CompileScript(string script) =>
-            "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+        // A page whose content security policy does not allow eval fails every script compiled that way: for it the function is sent as it
+        // is (a syntax error is then reported by the platform, as it is for a script that could not be parsed, and the stack has no sourceURL).
+        private bool pageForbidsEval;
 
-        private static string WrapScriptToExecute(ScriptTask task) =>
+        private string CompileScript(string script) => pageForbidsEval
+            ? "(function(){" + script + Environment.NewLine + "})"
+            : "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+
+        private string WrapScriptToExecute(ScriptTask task) =>
             "(function(){try{" + CompileScript(task.Script) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
         // the script is the body of a function, so it can return a value (that can also be a promise)
-        private static string WrapScriptToEvaluate(int id, ScriptTask task) =>
+        private string WrapScriptToEvaluate(int id, ScriptTask task) =>
             "(function(){try{var r=" + CompileScript(task.Script) + ".call(window);" +
             "Promise.resolve(r).then(function(v){window.__rv.reply(" + id + ",v)},function(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")})" +
             "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
@@ -715,7 +765,7 @@ namespace WebViewControl {
         }
 
         protected Task<T> EvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) {
-            ThrowIfNotMainFrame(frameName); // like the other entry points: thrown here, not inside the returned task
+            // (the unsupported frame fails the returned task, like in the other methods that return one)
             return EvaluateScriptInternal<T>(MakeScript(functionName, true, args, true), functionName, frameName, timeout: null);
         }
 
@@ -751,7 +801,9 @@ namespace WebViewControl {
             var stopwatch = Stopwatch.StartNew();
             while (!task.IsCompleted) {
                 FlushScripts();
-                NativeBrowserFactory.ProcessEvents(10);
+                if (!NativeBrowserFactory.ProcessEvents(10)) {
+                    throw new OperationCanceledException("The application is quitting: the result of the script is not waited for anymore");
+                }
 
                 if (stopwatch.Elapsed > timeout) {
                     throw new JavascriptException("Timeout", $"More than {timeout.TotalMilliseconds}ms elapsed waiting for a script evaluation");

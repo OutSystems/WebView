@@ -229,7 +229,7 @@ namespace WebViewControl.Native.Mac {
                         Block.Call(handler, IntPtr.Zero);
                         return;
                     }
-                    ShowOpenPanel(browser.LastFileAcceptFilter, allowsDirectories, allowsMultipleSelection, handler);
+                    ShowOpenPanel(browser.TakeLastFileAcceptFilter(), allowsDirectories, allowsMultipleSelection, handler);
                 } catch {
                     // the page is waiting for the answer: nothing was chosen
                     try {

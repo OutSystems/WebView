@@ -29,8 +29,13 @@ namespace WebViewControl {
             }
         }
 
+        partial void DetectDesignMode(ref bool isDesignMode) {
+            isDesignMode = System.ComponentModel.DesignerProperties.GetIsInDesignMode(this);
+        }
+
         partial void ExtraInitialize() {
-            Content = host;
+            // (not hosted in a designer: the host is what creates the native web view)
+            Content = isInDesignMode ? null : host;
             Focusable = true;
 
             // the web view is released when the window that hosts it is closed

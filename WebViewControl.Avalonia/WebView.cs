@@ -110,9 +110,13 @@ namespace WebViewControl {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void Initialize() {
-            // from now on the global settings cannot be changed
-            Settings.IsLoaded = true;
-            UIThread.Capture();
+            // a designer shows the control without running it: no native web view and no UI thread to capture
+            DetectDesignMode(ref isInDesignMode);
+            if (!isInDesignMode) {
+                // from now on the global settings cannot be changed
+                Settings.IsLoaded = true;
+                UIThread.Capture();
+            }
 
             browser = NativeBrowserFactory.Create(this);
             host = new NativeBrowserHost(this, browser);
@@ -124,6 +128,13 @@ namespace WebViewControl {
         }
 
         partial void ExtraInitialize();
+
+        private bool isInDesignMode;
+
+        /// <summary>
+        /// Lets the web view of the UI framework say that it is shown by a designer (the WPF one has it), where the native web view is not created.
+        /// </summary>
+        partial void DetectDesignMode(ref bool isDesignMode);
 
         ~WebView() {
             InnerDispose();
@@ -260,6 +271,8 @@ namespace WebViewControl {
             get => disableFileDialogs;
             set {
                 disableFileDialogs = value;
+                // enforced by the browser where the engine allows it (the script of the page is only a second barrier: the page can change it)
+                browser?.SetFileDialogsDisabled(value);
                 ApplyDocumentSettings();
             }
         }
@@ -392,6 +405,8 @@ namespace WebViewControl {
         }
 
         void INativeBrowserOwner.OnBrowserInitialized() {
+            // a creation that succeeds after a failed one (the runtime was installed meanwhile) is a fresh start
+            ClearCreationFailure();
             // when the creation is asynchronous, this is when what was waiting for the browser can run
             RunPendingInitialization();
             AsyncExecuteInUI(() => WebViewInitialized?.Invoke());
@@ -460,12 +475,15 @@ namespace WebViewControl {
 
         private void ForwardException(ExceptionDispatchInfo exceptionInfo) {
             NativeTrace.Write("unhandled async exception: " + exceptionInfo.SourceException);
+            // always visible, not only with WEBVIEW_NATIVE_TRACE: without it a failure like a missing WebView2 runtime leaves a blank view
+            // that says nothing when the application does not handle UnhandledAsyncException
+            System.Diagnostics.Trace.TraceError("Unhandled exception of the web view: " + exceptionInfo.SourceException);
             ForwardExceptionExtra(exceptionInfo);
         }
 
         /// <summary>
-        /// What the web view of the UI framework does with an exception that no one handled (the WPF one throws it in the dispatcher;
-        /// the Avalonia one does not propagate it, it never did).
+        /// What the web view of the UI framework does with an exception that no one handled, besides tracing it (the WPF one throws it
+        /// in the dispatcher; the Avalonia one does not propagate it, it never did).
         /// </summary>
         partial void ForwardExceptionExtra(ExceptionDispatchInfo exceptionInfo);
 

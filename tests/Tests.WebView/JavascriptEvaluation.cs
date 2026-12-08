@@ -71,9 +71,11 @@ namespace Tests.WebView {
                 Assert.AreEqual("Error: ups", exception.Message);
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
-                // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
-                StringAssert.IsMatch(@"^   at bar( in (embedded|custom|local)://\S+:line \d+)?", stack.ElementAt(0));
-                StringAssert.IsMatch(@"^   at foo( in (embedded|custom|local)://\S+:line \d+)?", stack.ElementAt(1));
+                // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the
+                // function name, the V8 of WebView2 does
+                var location = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line \d+" : @"( in (embedded|custom|local)://\S+:line \d+)?";
+                StringAssert.IsMatch(@"^   at bar" + location, stack.ElementAt(0));
+                StringAssert.IsMatch(@"^   at foo" + location, stack.ElementAt(1));
             });
         }
 
@@ -150,6 +152,64 @@ namespace Tests.WebView {
 
                 var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await evaluation);
                 Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A script that comes after the creation of the web view failed fails at once with the reason, instead of waiting for the timeout")]
+        public async Task ScriptsAfterACreationFailureFailAtOnce() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30)));
+                Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A message of the page that is not what the bridge posts is dropped, without raising an error in the application")]
+        public async Task MalformedBridgeMessagesAreDropped() {
+            var raised = new System.Collections.Generic.List<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                    foreach (var message in new[] { "hello", "1", "[]", "null", "{\"t\":\"call\"}", "{\"t\":\"call\",\"id\":\"x\"}", "{\"t\":\"bind\"}", "{\"t\":\"res\"}", "{\"t\":5}" }) {
+                        owner.OnScriptMessage(message);
+                    }
+
+                    // what the bridge posts keeps working
+                    Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1"));
+                    Assert.IsEmpty(raised);
+                },
+                e => {
+                    raised.Add(e);
+                    return true;
+                });
+            });
+        }
+
+        [Test(Description = "The files that are dropped fill the array that was given when the drag started, and a drop without a drag is ignored")]
+        public async Task DroppedFilesFillTheDraggedPaths() {
+            await Run(async () => {
+                var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                string[] reported = null;
+                var raised = 0;
+                TargetView.FilesDragging += paths => {
+                    raised++;
+                    reported = paths;
+                };
+
+                owner.OnExternalFilesDropped(new[] { "ignored" }); // no drag before
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":0}");
+                Assert.AreEqual(0, raised);
+
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":2}");
+                Assert.AreEqual(1, raised);
+                Assert.AreEqual(2, reported.Length);
+
+                owner.OnExternalFilesDropped(new[] { "a", "b" });
+                CollectionAssert.AreEqual(new[] { "a", "b" }, reported);
             });
         }
 
@@ -236,7 +296,8 @@ namespace Tests.WebView {
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
                     // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
-                    StringAssert.IsMatch(@"^   at foo( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    var fooLocation = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line 1" : @"( in (embedded|custom|local)://\S+:line 1)?";
+                    StringAssert.IsMatch(@"^   at foo" + fooLocation, stack.ElementAt(0), "Found " + stack.ElementAt(0));
                     // the anonymous callback is named by the engine: <anonymous> by WebKit, eval by the V8 of WebView2 (the code comes from an evaluation)
                     StringAssert.IsMatch(@"^   at (<anonymous>|eval)( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },

@@ -658,6 +658,13 @@
         return originalOpen.apply(this, arguments);
     };
 
-    // the javascript context of the document is ready, native can start flushing scripts
-    post({ t: "ctx" });
+    // the javascript context of the document is ready, native can start flushing scripts. A page whose content security policy
+    // forbids eval cannot run the scripts that native compiles with it (see CompileScript): native is told, it sends them as they are.
+    var evalAllowed = true;
+    try {
+        (0, eval)("0");
+    } catch (e) {
+        evalAllowed = false;
+    }
+    post({ t: "ctx", eval: evalAllowed });
 })();
