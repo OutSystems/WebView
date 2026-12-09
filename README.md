@@ -16,6 +16,11 @@ WebView lets you embed web content in .NET apps without bundling a browser: it u
 
 Linux was supported by the CEF based controls and is not anymore (the operating system has no web view that the control can use there): this is a breaking change.
 
+Other breaking changes (the namespace and type names are kept, so applications that use the control keep compiling): the CEF typed protected overrides and
+the WPF `OnPreviewKeyDown` / Avalonia `OnKeyDown` are removed, the constructor of `ResourceHandler` is internal, the download progress events are not available,
+and `WebView` derives from `BaseControl` and implements the internal `INativeBrowserOwner`. The other differences are listed in
+[WebViewControl.Avalonia/README.md](WebViewControl.Avalonia/README.md#differences-to-the-cefglue-based-control).
+
 ✔️ Supported and verified | 🔘 Implemented, not yet verified at runtime (WPF was compiled but never run) | ❌ Not supported
 
 Windows requires the Evergreen [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2) (preinstalled on Windows 11).

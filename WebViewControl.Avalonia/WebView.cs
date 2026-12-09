@@ -483,7 +483,7 @@ namespace WebViewControl {
 
         /// <summary>
         /// What the web view of the UI framework does with an exception that no one handled, besides tracing it (the WPF one throws it
-        /// in the dispatcher; the Avalonia one does not propagate it, it never did).
+        /// in the dispatcher; the Avalonia one does not propagate it).
         /// </summary>
         partial void ForwardExceptionExtra(ExceptionDispatchInfo exceptionInfo);
 

@@ -357,7 +357,7 @@ WEBVIEW_NATIVE_TRACE=1 dotnet SampleWebView.Avalonia/bin/ARM64/Debug/net8.0/Samp
 
 # the unit tests that need no browser
 dotnet build tests/Tests.WebView/Tests.WebView.csproj
-dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~WinBrowserArgumentsTests"
+dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~WinBrowserArgumentsTests|FullyQualifiedName~KeyedTaskCacheTests|FullyQualifiedName~NativeResponseHeadersTests|FullyQualifiedName~NativeJsonTests"
 
 # the live-browser suites on macOS (Avalonia on the main thread, the tests in another one)
 dotnet run --project tests/Tests.WebView -- --where "class == Tests.WebView.LoadTests"

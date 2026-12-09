@@ -195,8 +195,8 @@ namespace WebViewControl {
         // after a navigation must not reach a call of the new document
         private int documentGeneration;
 
-        // The calls of the page run in a thread that is not the UI thread (like the handlers of the CEF based control did), one after the other
-        // in the order the page made them, so slow handlers do not block the UI and the results that go through it.
+        // The calls of the page run in a thread that is not the UI thread, one after the other in the order the page made them, so slow
+        // handlers do not block the UI and the results that go through it.
         private readonly object nativeCallsLock = new object();
         private Task nativeCallsQueue = Task.CompletedTask;
 
@@ -230,12 +230,12 @@ namespace WebViewControl {
             }
 
             if (nativeObject == null) {
-                RejectNativeCall(callId, $"Object named {objectName} was not found. Make sure it was registered before.");
+                RejectNativeCall(generation, callId, $"Object named {objectName} was not found. Make sure it was registered before.");
                 return;
             }
 
             if (!nativeObject.TryGetMethod(methodName, out var method)) {
-                RejectNativeCall(callId, $"Object does not have a {methodName} method.");
+                RejectNativeCall(generation, callId, $"Object does not have a {methodName} method.");
                 return;
             }
 
@@ -266,7 +266,7 @@ namespace WebViewControl {
                 });
             } catch (Exception e) {
                 NativeTrace.Write($"call {callId} {objectName}.{methodName} failed: {e}");
-                RejectNativeCall(callId, e.Message);
+                RejectNativeCall(generation, callId, e.Message);
                 return;
             }
 
@@ -278,7 +278,7 @@ namespace WebViewControl {
                         NativeTrace.Write($"call {callId} dropped: its document is gone");
                         return;
                     }
-                    CompleteNativeCall(callId, t);
+                    CompleteNativeCall(generation, callId, t);
                 }), TaskScheduler.Default);
             } else {
                 RunInUI(() => {
@@ -286,18 +286,18 @@ namespace WebViewControl {
                         NativeTrace.Write($"call {callId} dropped: its document is gone");
                         return;
                     }
-                    ResolveNativeCall(callId, result);
+                    ResolveNativeCall(generation, callId, result);
                 });
             }
         }
 
-        private void CompleteNativeCall(int callId, Task task) {
+        private void CompleteNativeCall(int generation, int callId, Task task) {
             if (task.IsFaulted) {
-                RejectNativeCall(callId, (task.Exception.InnerExceptions.FirstOrDefault() ?? task.Exception).Message);
+                RejectNativeCall(generation, callId, (task.Exception.InnerExceptions.FirstOrDefault() ?? task.Exception).Message);
             } else if (task.IsCanceled) {
-                RejectNativeCall(callId, "The task was canceled");
+                RejectNativeCall(generation, callId, "The task was canceled");
             } else {
-                ResolveNativeCall(callId, GetTaskResult(task));
+                ResolveNativeCall(generation, callId, GetTaskResult(task));
             }
         }
 
@@ -310,8 +310,10 @@ namespace WebViewControl {
             return result?.GetType().Name == "VoidTaskResult" ? null : result;
         }
 
-        private void ResolveNativeCall(int callId, object result) {
-            if (isDisposing || !contextReady) {
+        // The ids of the calls restart in every document, so an answer is only sent to the document that made the call
+        // (generation), whatever the state of the current one.
+        private void ResolveNativeCall(int generation, int callId, object result) {
+            if (isDisposing || !contextReady || generation != documentGeneration) {
                 return;
             }
             string json;
@@ -319,23 +321,23 @@ namespace WebViewControl {
                 json = NativeJson.Serialize(result);
             } catch (Exception e) {
                 NativeTrace.Write($"serializing the result of call {callId} ({result?.GetType().FullName}) failed: {e}");
-                RejectNativeCall(callId, $"{e.Message} (result type: {result?.GetType().FullName})");
+                RejectNativeCall(generation, callId, $"{e.Message} (result type: {result?.GetType().FullName})");
                 return;
             }
             NativeTrace.Write($"call {callId} resolved: {(json.Length > 120 ? json.Substring(0, 120) + "..." : json)}");
             RunInUI(() => {
-                if (!isDisposing && contextReady) {
+                if (!isDisposing && contextReady && generation == documentGeneration) {
                     browser.RunScript($"window.__rv.resolve({callId},{json})");
                 }
             });
         }
 
-        private void RejectNativeCall(int callId, string message) {
-            if (isDisposing || !contextReady) {
+        private void RejectNativeCall(int generation, int callId, string message) {
+            if (isDisposing || !contextReady || generation != documentGeneration) {
                 return;
             }
             RunInUI(() => {
-                if (!isDisposing && contextReady) {
+                if (!isDisposing && contextReady && generation == documentGeneration) {
                     browser.RunScript($"window.__rv.reject({callId},{JavascriptSerializer.Serialize(message)})");
                 }
             });

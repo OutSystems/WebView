@@ -731,7 +731,14 @@ namespace WebViewControl.Native.Win {
                     return;
                 }
 
-                var message = e.TryGetWebMessageAsString();
+                string message;
+                try {
+                    message = e.TryGetWebMessageAsString();
+                } catch (ArgumentException) {
+                    // the page posted something that is not a string (a frame can post anything): not a message of the bridge
+                    NativeTrace.Write("ignored a message that is not a string from " + e.Source);
+                    return;
+                }
                 if (message != null) {
                     // only the top document is bridged (NativeBridge.js enforces it on the page side, which a frame can skip), except
                     // for the drag of files that is tracked in every frame

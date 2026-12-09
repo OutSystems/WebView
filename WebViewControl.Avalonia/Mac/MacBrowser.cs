@@ -754,13 +754,13 @@ namespace WebViewControl.Native.Mac {
                 return;
             }
             if (Dispatcher.UIThread.CheckAccess()) {
-                action();
+                Guard(action);
             } else {
                 Dispatcher.UIThread.Post(() => {
                     if (!disposed) {
                         Guard(action);
-                    } else {
-                        onSkipped?.Invoke();
+                    } else if (onSkipped != null) {
+                        Guard(onSkipped);
                     }
                 });
             }

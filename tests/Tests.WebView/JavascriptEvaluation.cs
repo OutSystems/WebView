@@ -221,7 +221,9 @@ namespace Tests.WebView {
 
                 await Load("<html><body>another page</body></html>");
 
-                await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                // it must be the abort of the navigation, not the timeout that would also end the wait
+                StringAssert.StartsWith("ContextReleased", exception.Message);
             });
         }
 

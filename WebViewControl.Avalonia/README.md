@@ -9,7 +9,7 @@ Avalonia `WebView` control that renders using the **web view of the operating sy
 | Linux   | -           | not supported |
 
 It exposes the same API (same `WebViewControl` namespace and type names) as the CefGlue based `WebViewControl-Avalonia` package it replaces, so applications
-that used that package keep compiling (a few members changed, see the root README).
+that used that package keep compiling (a few members changed, see *Differences to the CefGlue based control* below).
 
 ## Why
 
@@ -112,4 +112,4 @@ Written for WebView2, not yet run on Windows.
 
 ## WPF
 
-`WebViewControl.Wpf` shares these sources and the WebView2 backend (hosted in an `HwndHost`, so the usual HWND "airspace" limits apply: nothing can be drawn over the web view). It is built on Windows only and has not been run yet (the WebView2 backend it uses is the one verified with the Avalonia control).
+`WebViewControl.Wpf` shares these sources and the WebView2 backend (hosted in an `HwndHost`, so the usual HWND "airspace" limits apply: nothing can be drawn over the web view). It is built on Windows (or on macOS with `-p:EnableWindowsTargeting=true`) and has not been run yet (the WebView2 backend it uses is the one verified with the Avalonia control).
