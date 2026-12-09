@@ -88,6 +88,10 @@ namespace WebViewControl {
 
         private static readonly Lazy<HttpClient> RedirectsHttpClient = new Lazy<HttpClient>(() => new HttpClient());
 
+        // used only by the views that ignore certificate errors, kept apart so that the strict client never trusts an invalid certificate
+        private static readonly Lazy<HttpClient> RedirectsHttpClientIgnoringCertificateErrors = new Lazy<HttpClient>(() =>
+            new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true }));
+
         private async Task<ResourceResponse> CreateResponseAsync(ResourceHandler resourceHandler, int redirectsFollowed) {
             if (string.IsNullOrEmpty(resourceHandler.RedirectUrl)) {
                 return new ResourceResponse {
@@ -114,7 +118,7 @@ namespace WebViewControl {
             }
 
             if (targetUri.Scheme == Uri.UriSchemeHttp || targetUri.Scheme == Uri.UriSchemeHttps) {
-                using (var httpResponse = await RedirectsHttpClient.Value.GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false)) {
+                using (var httpResponse = await (IgnoreCertificateErrors ? RedirectsHttpClientIgnoringCertificateErrors : RedirectsHttpClient).Value.GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false)) {
                     var content = await httpResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                     return new ResourceResponse {
                         StatusCode = (int)httpResponse.StatusCode,

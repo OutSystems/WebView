@@ -49,6 +49,29 @@ namespace WebViewControl.Native {
             return null;
         }
 
+        private TopLevel topLevel;
+
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) {
+            base.OnAttachedToVisualTree(e);
+            // a change of the monitor scaling does not necessarily change the bounds, the browser has to be told anyway
+            topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel != null) {
+                topLevel.ScalingChanged += OnScalingChanged;
+            }
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) {
+            if (topLevel != null) {
+                topLevel.ScalingChanged -= OnScalingChanged;
+                topLevel = null;
+            }
+            base.OnDetachedFromVisualTree(e);
+        }
+
+        private void OnScalingChanged(object sender, System.EventArgs e) {
+            browser.OnHostBoundsChanged(Bounds.Width, Bounds.Height, topLevel?.RenderScaling ?? 1.0);
+        }
+
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change) {
             base.OnPropertyChanged(change);
 

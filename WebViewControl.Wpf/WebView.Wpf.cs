@@ -40,12 +40,37 @@ namespace WebViewControl {
 
             // the web view is released when the window that hosts it is closed
             Loaded += OnLoaded;
+            Disposed += OnDisposed;
+        }
+
+        // a disposed view must not stay referenced by the window (a long-lived window would accumulate the views of the tabs that were closed)
+        private void OnDisposed() {
+            Dispatcher.BeginInvoke((Action) (() => {
+                Loaded -= OnLoaded;
+                if (hostWindow != null) {
+                    hostWindow.Closed -= OnHostWindowClosed;
+                    hostWindow = null;
+                }
+            }));
         }
 
         // the window that hosts the view now (a view can be moved to another window)
         private Window hostWindow;
 
-        private void OnLoaded(object sender, RoutedEventArgs e) {
+        // The window is tracked from the moment the view gets a parent (not only once it is loaded): a window that is never shown
+        // never loads its content, and it still has to release the view when it is closed.
+        protected override void OnVisualParentChanged(DependencyObject oldParent) {
+            base.OnVisualParentChanged(oldParent);
+            UpdateHostWindow();
+        }
+
+        private void OnLoaded(object sender, RoutedEventArgs e) => UpdateHostWindow();
+
+        private void UpdateHostWindow() {
+            if (isDisposing) {
+                return;
+            }
+
             var window = Window.GetWindow(this);
             if (window == hostWindow) {
                 return;
@@ -76,7 +101,7 @@ namespace WebViewControl {
 
             // use async call to avoid reentrancy, otherwise the webview will fight to get the focus
             Dispatcher.BeginInvoke(DispatcherPriority.Background, (Action) (() => {
-                if (!isDisposing && browser.IsCreated && !OnSetFocus(isSystemEvent: true)) {
+                if (!isDisposing && IsKeyboardFocusWithin && browser.IsCreated && !OnSetFocus(isSystemEvent: true)) {
                     browser.Focus();
                     OnGotFocus();
                 }
