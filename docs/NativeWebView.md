@@ -250,29 +250,7 @@ still attaches the inspector.
 
 ---
 
-## 6. Problems found and how they were fixed
-
-Chronological, with the way each one was verified.
-
-| # | Symptom | Cause | Fix | Verified by |
-|---|---|---|---|---|
-| 1 | Developer tools did not open | `setInspectable:` only enables remote inspection. The local inspector needs the private `_developerExtrasEnabled` preference, set on the configuration **before** the view is created (`WKWebView.configuration` is a copy). Even then WebKit attaches the inspector inside the host and shrinks the page | Set both; detach the inspector into a window once visible | Window list showed a `_WKInspectorWindow` ("Web Inspector"); F12 path simulated in the page |
-| 2 | Requests from `embedded://` pages to a server failed with the generic `Load failed` (icons, redirects missing) | `IsSecurityDisabled` was ignored; WebKit enforced CORS | Map it to `_setWebSecurityEnabled:NO`. Added tracing of failed `fetch`/XHR with their URL (WebKit does not say which) | Checks: fetch without CORS fails with security on, works with it off; canvas tainted / not tainted |
-| 3 | Some icons empty (`200 image/png 0 bytes`) | An application cached one stream per image and served it to every request. The first request consumed it; the cef handler always seeked to 0, the new one read from the current position | `ResourceResponse.ReadContent`: seek to 0, serialized by a lock, dispose when asked | Check serving one cached non-`MemoryStream` stream to 6 concurrent requests: failed before (`0,5000,0,0,0,0`), passes now |
-| 4 | `Error: root.getSelection is not a function` on every click/focus | Page code called `shadowRoot.getSelection()`, a Chromium-only extension | Fixed in the page code: fall back to the focused input/textarea of the shadow root, nested roots and `getComposedRanges`. Page code written for Chromium can use other Chromium-only APIs | Unit tests fail on the old code with the exact error, pass with the fix |
-| 5 | `Error: ResizeObserver loop completed with undelivered notifications.` reported as a `JavascriptException`, ~45 times per second | Browsers dispatch it as an `ErrorEvent` with no exception; the bridge forwarded every `error` event | Ignore it when there is no `error` object (real errors still reported) | Real ResizeObserver loop in a harness: 45 reports before, 0 after; genuine error still reported |
-| 6 | **The bridge fix was invisible to git** | `.gitignore` has `*.js`; `NativeBridge.js` (an embedded resource the project cannot build without) was never tracked. A clean clone would not build | `.gitignore` exception | `git status` shows the file |
-| 7 | Tooltips never appeared; dialogs and other auto-sized windows did not show | See [4.6](#46-hosting-the-native-view-in-avalonia). A view that is not visible never renders, so a loader waiting for `requestAnimationFrame` never completes and the view is never reported as loaded. A preloaded view has no window; in a tooltip `Popup` the host is empty (12x12 popup, 0x0 host) and Avalonia hides it | Parking window + wrapper view + "host has a size" rule | The rendering experiments in 4.6 and a harness reproducing the tooltip popup on Avalonia 11.3.22: `hidden`/0 frames/never loaded before, `visible`/60 fps/loaded after |
-
-### Findings that did not need a code change
-
-* A page that reports a recurring error can drive an application into its own crash handling: report the same errors the cef based control did (see #5).
-* During a normal start of a large application, trivial JS to .NET calls waited 3-11 s. They were all pending behind a modal frame of the application's own dispatcher (by design) and finished.
-* The NUnit suite cannot run under `dotnet test` on macOS: Avalonia has to run on the main thread of the process, which the test host does not give. The suite runs with `dotnet run` ([11](#11-building-testing-and-running)).
-
----
-
-## 7. Differences to the CefGlue based control (limitations)
+## 6. Differences to the CefGlue based control (limitations)
 
 * **Windows** uses WebView2, see `WebViewControl.Avalonia/README.md` (WebView2 specifics).
 * **x64 Macs**: the code path differs (`objc_msgSend_stret` for struct returns); it was verified on an x64 Mac.
@@ -309,46 +287,31 @@ Set `WEBVIEW_NATIVE_TRACE=1` (stderr). Every line is prefixed with the thread (`
 
 ---
 
-## 9. Status and open items
+## 9. Notes for applications that host the control
 
-* **macOS (ARM64 and x64)**: verified end to end (sample and a large application), including tabs, dialogs, tooltips and drag and drop.
-* **Windows (WebView2)**: implemented in `Windows/`, reusing `NativeBridge.js`, the resource pipeline, the object binding and the script queue. `Microsoft.Web.WebView2` is always referenced and the backend always
-  compiled: a package is shared by macOS and Windows (same id per platform, e.g. -ARM64), and one built on macOS without the backend fails on Windows with `PlatformNotSupportedException`.
-  **Verified on Windows with the Avalonia control.** It was written on a Mac first, so Windows specifics worth re-checking after changes are the sample, tooltips/dialog sizing (parking window),
-  synchronous waits on the UI thread, keyboard focus when clicking from the web view to an Avalonia control, auth, certificate errors and popups.
-* **WPF** (`WebViewControl.Wpf`): the same WebView2 backend, with the shared sources compiled by glob and an `HwndHost` as the native host. **Compiled only, never run.** Everything else of the backend is verified through the Avalonia control.
-* **CEF is removed**: the CefGlue based project was deleted. The JS contract name `cefglue.checkObjectBound` is kept because existing page loaders use it.
-* **Packaging/versioning**: the packages are `WebViewControl-Avalonia[-ARM64]` and `WebViewControl-WPF[-ARM64]`, at the `Version` of `Directory.Build.props`. NuGet caches by version, so a rebuilt package with the
-  same version needs the cached folders of the consuming repository's `packages/<id>/<version>` deleted before restoring.
-* The live-browser test suites target Windows; see [11](#11-building-testing-and-running).
-
----
-
-## 10. Notes for applications that host the control
-
-### 10.1 Threads
+### 9.1 Threads
 
 JS to .NET calls reach the .NET object on a worker thread and go through `interceptCall`, so an application can run them on its own dispatcher thread; results go back through the UI thread ([4.5](#45-threading-and-synchronous-waits)).
 A page error that an application treats as fatal turns into its crash handling; see the findings in [6](#6-problems-found-and-how-they-were-fixed).
 
-### 10.2 Windows with `SizeToContent`
+### 9.2 Windows with `SizeToContent`
 
 A window with `SizeToContent` is only shown after its page reports its size, so the page must be allowed to render while it has no window ([4.6](#46-hosting-the-native-view-in-avalonia)).
 Test with the Avalonia version of the application when hosting behaviour matters (the library compiles against 11.0.10; applications may use a newer one).
 
-### 10.3 `http(s)` resources the application served itself
+### 9.3 `http(s)` resources the application served itself
 
 `ExternalResourceRequested` served `http(s)` URLs from the application, and that event never fires here, so such URLs go to the network. An application that needs the previous behaviour for content that is
 not published (for example resources added or changed locally) has to serve it through a custom scheme: a `<base>` with a custom scheme whose **host** identifies the page (root relative URLs such as `/App/x.png`
 replace the whole base path, so the path cannot carry it), answered from `CustomResourceRequested`, falling back to the server for what it does not have. Resource paths are case sensitive with both controls.
 
-### 10.4 Debug hot reload
+### 9.4 Debug hot reload
 
 A dev server URL that the application serves through `ResourceHandler.Redirect` keeps working: the redirect is resolved natively.
 
 ---
 
-## 11. Building, testing and running
+## 10. Building, testing and running
 
 ```bash
 dotnet build WebViewControl.Avalonia/WebViewControl.Avalonia.csproj -c Debug
