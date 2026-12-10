@@ -122,8 +122,10 @@ For each request `MacBrowser` creates a `MacResourceRequest` and `WebView` runs 
   `charset=utf-8` to text types, answers CORS preflights (`OPTIONS`) with 204 and unhandled requests with 404.
 * **The content is always read from the start of the stream** (`ResourceResponse.ReadContent`, serialized with a lock): applications cache one
   stream per resource and serve it to every request, and the cef handler always read from position 0.
-* `Redirect(url)`: WKWebView does not follow redirects of custom schemes, so the redirect is resolved natively: `http(s)` targets are fetched
-  with `HttpClient`, other targets go through the pipeline again (max 10 hops). The page keeps the original URL.
+* `Redirect(url)` to an `http(s)` url: WebView2 is answered with a 302 and loads the target itself (its cookies, its proxy, the origin of the target).
+  WKWebView does not follow redirects of custom schemes, so on macOS the target is fetched with `HttpClient` (the `ProxyAuthentication` and the
+  certificate policy of the view, not its cookies) and served in place of the original URL, which the page keeps; an error status is served without
+  its content. Other targets go through the pipeline again on both (max 10 hops).
 
 ### 4.2 The JavaScript bridge
 
@@ -256,7 +258,7 @@ still attaches the inspector.
 * **x64 Macs**: the code path differs (`objc_msgSend_stret` for struct returns); it was verified on an x64 Mac.
 * **`ExternalResourceRequested` never fires**: `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
   must use a custom scheme. `http(s)` resources still load from the network (see [10.3](#103-https-resources-the-application-served-itself)).
-* **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** are resolved natively ([4.1](#41-resources-embedded-custom-local)).
+* **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** to `http(s)` are followed by WebView2 and fetched by the control on macOS ([4.1](#41-resources-embedded-custom-local)).
 * **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.
   **Downloads events are not raised** (they are marked obsolete).
 * **Scripts in frames** (`EvaluateScript*`, `ExecuteScript*`, `...InFrame`) throw `NotSupportedException` for any frame other than the main frame; the cef based control ran them in the named frame.
@@ -307,7 +309,8 @@ replace the whole base path, so the path cannot carry it), answered from `Custom
 
 ### 9.4 Debug hot reload
 
-A dev server URL that the application serves through `ResourceHandler.Redirect` keeps working: the redirect is resolved natively.
+A dev server URL that the application serves through `ResourceHandler.Redirect` keeps working: WebView2 follows the redirect, and on macOS the control
+fetches it ([4.1](#41-resources-embedded-custom-local)).
 
 ---
 

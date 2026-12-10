@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using NUnit.Framework;
@@ -79,6 +80,79 @@ namespace Tests.WebView {
                     await Task.Delay(50);
                 }
                 StringAssert.EndsWith("/pushed", TargetView.Address);
+            });
+        }
+
+        [Test(Description = "A new window (window.open, target=_blank) is reported as a popup, not as a navigation of the view")]
+        public async Task NewWindowIsAPopupNotANavigation() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                const string OpenedUrl = "https://example.invalid/opened";
+                const string LinkUrl = "https://example.invalid/link";
+                var popups = new Dictionary<string, TaskCompletionSource<bool>> {
+                    [OpenedUrl] = new TaskCompletionSource<bool>(),
+                    [LinkUrl] = new TaskCompletionSource<bool>()
+                };
+                var navigations = new List<string>();
+                TargetView.PopupOpening += url => {
+                    if (popups.TryGetValue(url, out var popup)) {
+                        popup.TrySetResult(true);
+                    }
+                };
+                TargetView.BeforeNavigate += request => navigations.Add(request.Url);
+
+                // (without a user gesture: reported too)
+                TargetView.ExecuteScript($"window.open('{OpenedUrl}')");
+                await popups[OpenedUrl].Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                // a link to a new window is a navigation without a target frame first (macOS), it must not reach BeforeNavigate
+                TargetView.ExecuteScript($"var link = document.createElement('a'); link.href = '{LinkUrl}'; link.target = '_blank'; document.body.appendChild(link); link.click();");
+                await popups[LinkUrl].Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                CollectionAssert.DoesNotContain(navigations, OpenedUrl);
+                CollectionAssert.DoesNotContain(navigations, LinkUrl);
+            });
+        }
+
+        [Test(Description = "The address of a navigation that is cancelled or that fails is never reported: it is not the one of the document")]
+        public async Task AddressOfAnUnfinishedNavigationIsNotReported() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+                var initialAddress = TargetView.Address;
+
+                const string CancelledUrl = "https://example.invalid/cancelled";
+                var addresses = new List<string>();
+                TargetView.PropertyChanged += (_, e) => {
+                    if (e.Property == WebViewControl.WebView.AddressProperty) {
+                        addresses.Add((string) e.NewValue);
+                    }
+                };
+                var cancelled = new TaskCompletionSource<bool>();
+                TargetView.BeforeNavigate += request => {
+                    if (request.Url == CancelledUrl) {
+                        request.Cancel();
+                        cancelled.TrySetResult(true);
+                    }
+                };
+
+                TargetView.LoadUrl(CancelledUrl);
+                await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await Task.Delay(500); // what the url changes would report is posted to the UI thread
+
+                if (OperatingSystem.IsMacOS()) {
+                    // (WebView2 shows its error page for a failed navigation, with the url that failed)
+                    const string FailedUrl = "http://127.0.0.1:9/failed"; // nothing listens there
+                    var failed = new TaskCompletionSource<bool>();
+                    TargetView.LoadFailed += (url, errorCode, frameName) => failed.TrySetResult(true);
+                    TargetView.LoadUrl(FailedUrl);
+                    await failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await Task.Delay(500);
+                    CollectionAssert.DoesNotContain(addresses, FailedUrl);
+                }
+
+                CollectionAssert.DoesNotContain(addresses, CancelledUrl);
+                Assert.AreEqual(initialAddress, TargetView.Address);
             });
         }
     }

@@ -233,7 +233,7 @@ namespace WebViewControl.Native.Win {
                 }
                 isCreating = false;
                 var creationError = e is WebView2RuntimeNotFoundException
-                    ? new InvalidOperationException("The WebView2 runtime is not installed. Install the Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2).", e)
+                    ? new InvalidOperationException(DescribeMissingRuntime(), e)
                     : e is COMException { HResult: unchecked((int)0x80010106) } // RPC_E_CHANGED_MODE
                         ? new InvalidOperationException("The web views have to be created in a thread that is a single threaded apartment (STA): the UI thread of the application is a multi threaded one.", e)
                         : e;
@@ -254,6 +254,26 @@ namespace WebViewControl.Native.Win {
         // SDK 1.0.x.y needs the runtime N.0.x.y): an older runtime fails the creation of the environment with a clear error instead of an invalid
         // cast when one of these is used. A new API from a newer interface has to raise it.
         private const string MinimumRuntimeVersion = "121.0.2277.86";
+
+        /// <summary>
+        /// Why no runtime could be used: none is installed, or the one that is installed is older than <see cref="MinimumRuntimeVersion"/>
+        /// (both end in the same exception).
+        /// </summary>
+        private static string DescribeMissingRuntime() {
+            const string Download = "Install or update the Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2).";
+            string installed;
+            try {
+                installed = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            } catch (WebView2RuntimeNotFoundException) {
+                installed = null;
+            } catch (Exception versionException) {
+                NativeTrace.Write("reading the version of the WebView2 runtime failed: " + versionException.Message);
+                installed = null;
+            }
+            return string.IsNullOrEmpty(installed)
+                ? "The WebView2 runtime is not installed. " + Download
+                : $"The installed WebView2 runtime ({installed}) is older than {MinimumRuntimeVersion}, the oldest version the web view supports. " + Download;
+        }
 
         /// <summary>
         /// The version of the WebView2 runtime that is installed (the evergreen runtime updates itself, so it can change while the application runs).

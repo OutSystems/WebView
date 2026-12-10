@@ -802,7 +802,8 @@ namespace WebViewControl {
         /// </summary>
         internal T WaitForResult<T>(Task<T> task) {
             if (task.IsCompleted || !UIThread.CheckAccess()) {
-                return task.Result;
+                // (also a wait outside the UI thread, a method of a registered object for example, and one on a view that was already disposed)
+                return ResultIfNotDisposed(task);
             }
 
             var timeout = DefaultScriptsExecutionTimeout ?? DefaultSynchronousWaitTimeout;
@@ -813,17 +814,28 @@ namespace WebViewControl {
                     throw new OperationCanceledException("The application is quitting: the result of the script is not waited for anymore");
                 }
                 if (isDisposing) {
-                    // the events processed meanwhile disposed the view (a click that closes its tab...): the evaluation completed with the default
-                    // value, which must not look like what the page answered
-                    throw new ObjectDisposedException(nameof(WebView), "The view was disposed while waiting for the result of a script");
+                    // the events processed meanwhile disposed the view (a click that closes its tab...)
+                    ThrowDisposedWhileWaiting();
                 }
 
                 if (stopwatch.Elapsed > timeout) {
                     throw new JavascriptException("Timeout", $"More than {timeout.TotalMilliseconds}ms elapsed waiting for a script evaluation");
                 }
             }
-            return task.Result;
+            return ResultIfNotDisposed(task);
         }
+
+        // The evaluations of a disposed view complete with the default value, which must not look like what the page answered.
+        private T ResultIfNotDisposed<T>(Task<T> task) {
+            var result = task.Result;
+            if (isDisposing) {
+                ThrowDisposedWhileWaiting();
+            }
+            return result;
+        }
+
+        private static void ThrowDisposedWhileWaiting() =>
+            throw new ObjectDisposedException(nameof(WebView), "The view was disposed while waiting for the result of a script");
 
         // ---- javascript errors ---------------------------------------------------------------------------------------
 

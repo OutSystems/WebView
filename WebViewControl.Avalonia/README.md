@@ -103,7 +103,8 @@ Written for WebView2, not yet run on Windows.
 
 * The backend is always compiled (`EnableWebView2`, see the root README), so a package built on macOS also runs on Windows. It uses only `Microsoft.Web.WebView2.Core`.
 * `embedded://`, `custom://` and `local://` are registered as custom schemes of the WebView2 environment and served through `WebResourceRequested`
-  (same pipeline, CORS headers and redirect handling as macOS).
+  (same pipeline and CORS headers as macOS). A redirect to an `http(s)` url is answered with a 302 that WebView2 follows itself, unlike on macOS
+  (see `ResourceHandler.Redirect` above).
 * `IsSecurityDisabled` becomes `--disable-web-security`, which applies to a whole browser process: the views that disable it (and the ones that set
   `IgnoreCertificateErrors`, whose decisions WebView2 remembers per profile) get their own environment and user data folder (suffixed `-nosecurity` / `-nocertcheck`), so
   they do not affect the other views. The values are read when the view is created.

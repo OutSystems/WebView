@@ -105,28 +105,37 @@ namespace Tests.WebView {
             });
         }
 
-        [Test(Description = "A redirect to an http url that fails is a failed resource: what the server answered is not used")]
+        [Test(Description = "A redirect to an http url that answers an error keeps the error status, and the control does not serve its content with the origin of the application")]
         public async Task RequestRedirectToHttpThatFails() {
-            using var server = new LocalHttpServer(500, "window.errorPageRan = true;");
+            const string ErrorContent = "the error page of the server";
+            using var server = new LocalHttpServer(500, ErrorContent);
             await Run(async () => {
                 TargetView.BeforeResourceLoad += (resourceHandler) => {
                     if (new Uri(resourceHandler.Url).AbsolutePath.TrimStart('/') == ResourceJs) {
                         resourceHandler.Redirect(server.Url);
                     }
                 };
-                await Load(HtmlWithResource);
+                await Load("<html><body></body></html>");
 
-                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.scriptFailed === true"), "the script did not fail");
-                Assert.IsFalse(await TargetView.EvaluateScript<bool>("return window.errorPageRan === true"), "the content of the error was run");
+                var response = await TargetView.EvaluateScript<string>(
+                    $"return fetch('{ResourceJs}').then(function (r) {{ return r.text().then(function (t) {{ return r.status + '|' + t; }}); }})");
+
+                if (OperatingSystem.IsWindows()) {
+                    // WebView2 follows the redirect and loads the url itself: what the server answers comes with the origin of the server
+                    Assert.AreEqual("500|" + ErrorContent, response);
+                } else {
+                    // fetched by the control: only the status
+                    Assert.AreEqual("500|", response);
+                }
             });
         }
 
-        // answers every request with the same status and javascript, on a free port of localhost
+        // answers every request with the same status and content, on a free port of localhost
         private sealed class LocalHttpServer : IDisposable {
 
             private readonly System.Net.HttpListener listener = new System.Net.HttpListener();
 
-            public LocalHttpServer(int status, string script) {
+            public LocalHttpServer(int status, string content) {
                 var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
                 probe.Start();
                 var port = ((System.Net.IPEndPoint) probe.LocalEndpoint).Port;
@@ -143,11 +152,12 @@ namespace Tests.WebView {
                         } catch (Exception) {
                             return; // stopped
                         }
-                        var content = System.Text.Encoding.UTF8.GetBytes(script);
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
                         context.Response.StatusCode = status;
                         context.Response.ContentType = "application/javascript";
-                        context.Response.ContentLength64 = content.Length;
-                        context.Response.OutputStream.Write(content, 0, content.Length);
+                        context.Response.AddHeader("Access-Control-Allow-Origin", "*"); // a fetch from the page of the application, when the web view follows the redirect
+                        context.Response.ContentLength64 = bytes.Length;
+                        context.Response.OutputStream.Write(bytes, 0, bytes.Length);
                         context.Response.Close();
                     }
                 });

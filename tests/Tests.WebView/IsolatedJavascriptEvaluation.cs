@@ -261,6 +261,21 @@ namespace Tests.WebView {
             });
         }
 
+        [Test(Description = "A synchronous wait on a view that is already disposed, in the UI thread or outside it, throws instead of returning the default value")]
+        public async Task SynchronousWaitOnADisposedViewThrows() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var view = TargetView;
+                var evaluation = view.EvaluateScript<bool>("return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                view.Dispose();
+
+                Assert.Throws<ObjectDisposedException>(() => view.WaitForResult(evaluation));
+                // (the methods of the registered objects run outside the UI thread)
+                await Assertions.AssertThrows<ObjectDisposedException>(async () => await Task.Run(() => view.WaitForResult(evaluation)));
+            });
+        }
+
         [Test(Description = "A script that returns something that cannot be serialized (a function) completes instead of waiting forever")]
         public async Task EvaluationOfAFunctionCompletes() {
             await Run(async () => {

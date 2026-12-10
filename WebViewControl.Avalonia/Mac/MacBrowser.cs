@@ -168,6 +168,9 @@ namespace WebViewControl.Native.Mac {
                 // the web view works on a copy of the configuration, the preferences have to be set before it is created
                 var preferences = Send(configuration, Sel("preferences"));
                 SetDeveloperExtras(preferences, allowDeveloperTools);
+                // window.open is reported to the owner (PopupOpening) also when a script calls it without a user gesture, as WebView2 does: by default
+                // WebKit drops it without asking the UI delegate. No window is ever created (see MacBridgeClass.CreateWebView).
+                Send(preferences, Sel("setJavaScriptCanOpenWindowsAutomatically:"), (byte)1);
                 if (IsWebSecurityDisabled && RespondsTo(preferences, "_setWebSecurityEnabled:")) {
                     // IsSecurityDisabled: the same origin policy is off for this view
                     Send(preferences, Sel("_setWebSecurityEnabled:"), (byte)0);
@@ -626,7 +629,8 @@ namespace WebViewControl.Native.Mac {
 
         private const string TitleKeyPath = "title";
         private const string UrlKeyPath = "URL";
-        private static readonly string[] ObservedKeyPaths = { TitleKeyPath, UrlKeyPath };
+        private const string LoadingKeyPath = "loading";
+        private static readonly string[] ObservedKeyPaths = { TitleKeyPath, UrlKeyPath, LoadingKeyPath };
         private const long NSKeyValueObservingOptionNew = 1;
 
         private string lastAddress;
@@ -637,8 +641,13 @@ namespace WebViewControl.Native.Mac {
             }
             if (keyPath == TitleKeyPath) {
                 NotifyTitle();
-            } else if (keyPath == UrlKeyPath) {
-                NotifyAddress();
+            } else if (keyPath == UrlKeyPath || keyPath == LoadingKeyPath) {
+                // WKWebView shows the url of a navigation as soon as it starts, before it is even decided (BeforeNavigate), and puts the previous one
+                // back when it fails or is cancelled: while it loads, the url is not the one of the document. A navigation reports its url when it
+                // commits; a url changed by the document itself (history.pushState) is reported now, or once the load ends.
+                if (!IsLoading) {
+                    NotifyAddress();
+                }
             }
         }
 
