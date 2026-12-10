@@ -71,8 +71,11 @@ namespace Tests.WebView {
                 Assert.AreEqual("Error: ups", exception.Message);
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
-                StringAssert.StartsWith("   at bar in about", stack.ElementAt(0));
-                StringAssert.StartsWith("   at foo in about", stack.ElementAt(1));
+                // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the
+                // function name, the V8 of WebView2 does
+                var location = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line \d+" : @"( in (embedded|custom|local)://\S+:line \d+)?";
+                StringAssert.IsMatch(@"^   at bar" + location, stack.ElementAt(0));
+                StringAssert.IsMatch(@"^   at foo" + location, stack.ElementAt(1));
             });
         }
 
@@ -108,6 +111,140 @@ namespace Tests.WebView {
                 var exception = await Assertions.AssertThrows<JavascriptException>(
                     async() => await TargetView.EvaluateScript<int>("var start = new Date().getTime(); while((new Date().getTime() - start) < 150);", timeout: TimeSpan.FromMilliseconds(50)));
                 StringAssert.Contains("Timeout", exception.Message);
+            });
+        }
+
+        [Test(Description = "A script that does not parse fails its own call and does not take the scripts sent with it down")]
+        public async Task SyntaxErrorFailsOnlyItsOwnEvaluation() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.syntaxNeighbour = 1;");
+                var broken = TargetView.EvaluateScript<int>("return (", timeout: TimeSpan.FromSeconds(5));
+                var healthy = TargetView.EvaluateScript<int>("return window.syntaxNeighbour + 1", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(2, await healthy);
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await broken);
+                // it must be the reason, not the timeout that would also end the wait
+                StringAssert.DoesNotContain("Timeout", exception.Message);
+            });
+        }
+
+        [Test(Description = "Scripts run in the order they were queued, whatever their kind")]
+        public async Task ScriptsRunInQueueOrder() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.queueOrder = 1;");
+                var before = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+                TargetView.ExecuteScript("window.queueOrder = 2;");
+                var after = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(1, await before, "the evaluation queued before the change must not see it");
+                Assert.AreEqual(2, await after);
+            });
+        }
+
+        [Test(Description = "The scripts that wait for a web view that could not be created fail with the reason")]
+        public async Task ScriptsFailWhenTheWebViewCannotBeCreated() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var evaluation = view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30));
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await evaluation);
+                Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A script that comes after the creation of the web view failed fails at once with the reason, instead of waiting for the timeout")]
+        public async Task ScriptsAfterACreationFailureFailAtOnce() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30)));
+                Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A message of the page that is not what the bridge posts is dropped, without raising an error in the application")]
+        public async Task MalformedBridgeMessagesAreDropped() {
+            var raised = new System.Collections.Generic.List<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                    foreach (var message in new[] { "hello", "1", "[]", "null", "{\"t\":\"call\"}", "{\"t\":\"call\",\"id\":\"x\"}", "{\"t\":\"bind\"}", "{\"t\":\"res\"}", "{\"t\":5}" }) {
+                        owner.OnScriptMessage(message);
+                    }
+
+                    // what the bridge posts keeps working
+                    Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1"));
+                    Assert.IsEmpty(raised);
+                },
+                e => {
+                    raised.Add(e);
+                    return true;
+                });
+            });
+        }
+
+        [Test(Description = "The files that are dropped fill the array that was given when the drag started, and a drop without a drag is ignored")]
+        public async Task DroppedFilesFillTheDraggedPaths() {
+            await Run(async () => {
+                var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                string[] reported = null;
+                var raised = 0;
+                TargetView.FilesDragging += paths => {
+                    raised++;
+                    reported = paths;
+                };
+
+                owner.OnExternalFilesDropped(new[] { "ignored" }); // no drag before
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":0}");
+                Assert.AreEqual(0, raised);
+
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":2}");
+                Assert.AreEqual(1, raised);
+                Assert.AreEqual(2, reported.Length);
+
+                owner.OnExternalFilesDropped(new[] { "a", "b" });
+                CollectionAssert.AreEqual(new[] { "a", "b" }, reported);
+            });
+        }
+
+        [Test(Description = "An evaluation that is in flight when the page is replaced fails: a default value would look like a result")]
+        public async Task EvaluationInFlightDuringANavigationFails() {
+            await Run(async () => {
+                var evaluation = TargetView.EvaluateScript<bool>("window.evaluationStarted = true; return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                // the scripts are sent in order: when this one answers, the first one runs in the page and waits there
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.evaluationStarted === true"), "the evaluation did not start");
+
+                await Load("<html><body>another page</body></html>");
+
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                // it must be the abort of the navigation, not the timeout that would also end the wait
+                StringAssert.StartsWith("ContextReleased", exception.Message);
+            });
+        }
+
+        [Test(Description = "A terminated render process is reported with what is known about it, to be able to understand why it ended")]
+        public async Task RenderProcessTerminationIsReportedWithDetails() {
+            var reported = new TaskCompletionSource<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    ((WebViewControl.Native.INativeBrowserOwner) TargetView).OnProcessTerminated(WebViewControl.Native.ProcessTerminationReason.Crashed, "kind RenderProcessExited, exit code 5");
+
+                    var exception = await reported.Task;
+                    Assert.IsInstanceOf<WebViewControl.RenderProcessCrashedException>(exception);
+                    StringAssert.Contains("kind RenderProcessExited, exit code 5", exception.Message);
+                    StringAssert.Contains("termination 1 of this view", exception.Message);
+                    StringAssert.Contains(WebViewControl.WebView.NativeRuntimeVersion, exception.Message);
+                },
+                e => {
+                    reported.TrySetResult(e);
+                    return true;
+                });
             });
         }
 
@@ -161,8 +298,11 @@ namespace Tests.WebView {
 
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
-                    StringAssert.StartsWith("   at foo in about:blank:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.StartsWith("   at <anonymous> in about:blank:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
+                    var fooLocation = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line 1" : @"( in (embedded|custom|local)://\S+:line 1)?";
+                    StringAssert.IsMatch(@"^   at foo" + fooLocation, stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    // the anonymous callback is named by the engine: <anonymous> by WebKit, eval by the V8 of WebView2 (the code comes from an evaluation)
+                    StringAssert.IsMatch(@"^   at (<anonymous>|eval)( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);
