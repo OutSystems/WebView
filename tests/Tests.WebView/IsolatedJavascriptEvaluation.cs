@@ -11,6 +11,18 @@ namespace Tests.WebView {
 
         protected override void InitializeView() => base.InitializeView();
 
+        protected override WebViewControl.WebView CreateView() => new ProtectedMethodsView();
+
+        // reaches the protected script methods of the view
+        private sealed class ProtectedMethodsView : WebViewControl.WebView {
+
+            public void CallExecuteScriptFunctionWithSerializedParamsInFrame(string functionName, string frameName, params object[] args) =>
+                ExecuteScriptFunctionWithSerializedParamsInFrame(functionName, frameName, args);
+
+            public Task<T> CallEvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) =>
+                EvaluateScriptFunctionWithSerializedParamsInFrame<T>(functionName, frameName, args);
+        }
+
         protected override Task AfterInitializeView() {
             return Task.CompletedTask;
         }
@@ -213,8 +225,10 @@ namespace Tests.WebView {
                 await Load("<html><body></body></html>");
 
                 Assert.Throws<NotSupportedException>(() => TargetView.LoadUrl("about:blank", "test"));
-                await AssertProtectedThrowsNotSupported("ExecuteScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
-                await AssertProtectedThrowsNotSupported("EvaluateScriptFunctionWithSerializedParamsInFrame", "Math.abs", "test", new object[] { 1 });
+                var view = (ProtectedMethodsView) TargetView;
+                Assert.Throws<NotSupportedException>(() => view.CallExecuteScriptFunctionWithSerializedParamsInFrame("Math.abs", "test", 1));
+                // (a method that returns a task fails the task)
+                await Assertions.AssertThrows<NotSupportedException>(async () => await view.CallEvaluateScriptFunctionWithSerializedParamsInFrame<int>("Math.abs", "test", 1));
             });
         }
 
@@ -228,6 +242,25 @@ namespace Tests.WebView {
             });
         }
 
+        [Test(Description = "A synchronous wait whose view is disposed meanwhile throws, instead of returning the default value as if the page had answered")]
+        public async Task SynchronousWaitThrowsWhenTheViewIsDisposed() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var view = TargetView;
+                // disposed by an event that the wait processes, as a click that closes the tab of the view would: here the navigation that the page starts
+                view.BeforeNavigate += request => {
+                    request.Cancel();
+                    view.Dispose();
+                };
+                var evaluation = view.EvaluateScript<bool>(
+                    "setTimeout(function () { location.href = 'https://example.invalid/'; }, 100); return new Promise(function () {})",
+                    timeout: TimeSpan.FromSeconds(20));
+
+                Assert.Throws<ObjectDisposedException>(() => view.WaitForResult(evaluation));
+            });
+        }
+
         [Test(Description = "A script that returns something that cannot be serialized (a function) completes instead of waiting forever")]
         public async Task EvaluationOfAFunctionCompletes() {
             await Run(async () => {
@@ -238,23 +271,6 @@ namespace Tests.WebView {
                 Assert.AreSame(evaluation, await Task.WhenAny(evaluation, Task.Delay(TimeSpan.FromSeconds(10))), "the evaluation did not complete");
                 Assert.IsNull(await evaluation);
             });
-        }
-
-        // the methods that return a task fail the task, the others throw
-        private async Task AssertProtectedThrowsNotSupported(string method, string function, string frameName, object[] arguments) {
-            var info = typeof(WebViewControl.WebView).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            Assert.IsNotNull(info, method);
-            var closed = info.IsGenericMethodDefinition ? info.MakeGenericMethod(typeof(int)) : info;
-
-            object result = null;
-            try {
-                result = closed.Invoke(TargetView, new object[] { function, frameName, arguments });
-            } catch (System.Reflection.TargetInvocationException e) {
-                Assert.IsInstanceOf<NotSupportedException>(e.InnerException);
-                return;
-            }
-            Assert.IsInstanceOf<Task>(result, method + " must throw or fail the task it returns");
-            await Assertions.AssertThrows<NotSupportedException>(async () => await (Task)result);
         }
     }
 }

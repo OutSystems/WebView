@@ -43,15 +43,21 @@ WebView (public API, Avalonia Control)
 
 Things that behave differently or are not available (yet):
 
-* **Synchronous waits on the UI thread** (`ExecutionEngine.EvaluateMethod<T>`, generated for methods returning values) are supported by running a nested
-  application event loop while waiting, because WKWebView only delivers results through the UI thread. Prefer the async variants.
+* **Synchronous waits on the UI thread**: the scripts are sent, and their results delivered, through the UI thread (both web views require it), so blocking
+  the UI thread on an evaluation (`EvaluateScript(...).Result`, `.Wait()`) never gets the result: it ends with the timeout of the evaluation. `await` it instead.
+  The synchronous waits of the libraries built on this control (`ExecutionEngine.EvaluateMethod<T>`, generated for methods returning values) go through
+  `WebView.WaitForResult`, which runs a nested application event loop while waiting: everything else (input, timers, other commands) is processed meanwhile,
+  so prefer the async variants. A wait whose view is disposed meanwhile throws `ObjectDisposedException`.
 * `ExternalResourceRequested`: `http(s)` requests cannot be intercepted by WKWebView, so it never fires.
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
-* `IsSecurityDisabled` disables WebKit's same origin policy, as `--disable-web-security` did with cef:
-  cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. It must be set before the browser is
-  initialized. Without it, such requests fail with WebKit's generic `Load failed` error.
-* `ResourceHandler.Redirect`: WKWebView does not follow redirects of custom schemes, so the redirect is resolved natively and its content is served
-  in place of the requested url: `http(s)` targets are fetched (`HttpClient`), other targets go through the resources pipeline again. The page keeps the original url.
+* `IsSecurityDisabled` turns off the same origin policy for the whole view (`--disable-web-security` with WebView2, its own browser process; WebKit's
+  equivalent on macOS): cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. The CefGlue based control did
+  not disable web security: it only added CORS headers to the `http(s)` fonts, stylesheets and frames. ReactView sets it on all its views. It must be set
+  before the browser is initialized. Without it, such requests fail (WebKit's generic `Load failed` error).
+* `ResourceHandler.Redirect` to an `http(s)` url: WebView2 is answered a redirect (302) and loads the target itself (its cookies, its proxy, the origin
+  of the target). WKWebView does not follow redirects of custom schemes, so there the target is fetched (`HttpClient`, with the `ProxyAuthentication`
+  of the view and its certificate policy, without its cookies) and served in place of the requested url, which the page keeps; a target that answers an
+  error status is a failed request, its content is not served. Other targets (embedded, custom...) go through the resources pipeline again on both.
 * Request headers cannot be changed (`SetHeader*` only changes the copy seen by handlers).
 * `ProxyAuthentication` is provided to the http authentication challenges (as the cef based control did) and cached for the session, so it is shared by
   all the views. Verified with server authentication; authenticating *proxies* use the same path but were not verified. `IgnoreCertificateErrors` accepts untrusted server certificates.

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -86,11 +88,26 @@ namespace WebViewControl {
 
         private const int MaxRedirects = 10;
 
-        private static readonly Lazy<HttpClient> RedirectsHttpClient = new Lazy<HttpClient>(() => new HttpClient());
+        // One client per certificate policy and proxy credentials: the strict client never trusts an invalid certificate, and the credentials
+        // of a view are only given to the proxy for that view's requests. The clients live as long as the process, like the static ones would.
+        private static readonly ConcurrentDictionary<(bool IgnoreCertificateErrors, string ProxyUserName, string ProxyPassword), HttpClient> RedirectsHttpClients =
+            new ConcurrentDictionary<(bool, string, string), HttpClient>();
 
-        // used only by the views that ignore certificate errors, kept apart so that the strict client never trusts an invalid certificate
-        private static readonly Lazy<HttpClient> RedirectsHttpClientIgnoringCertificateErrors = new Lazy<HttpClient>(() =>
-            new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true }));
+        private HttpClient GetRedirectsHttpClient() {
+            var proxyAuthentication = ProxyAuthentication;
+            var key = (IgnoreCertificateErrors, proxyAuthentication?.UserName, proxyAuthentication?.Password);
+            return RedirectsHttpClients.GetOrAdd(key, k => {
+                var handler = new HttpClientHandler();
+                if (k.IgnoreCertificateErrors) {
+                    handler.ServerCertificateCustomValidationCallback = (_, _, _, _) => true;
+                }
+                if (k.ProxyUserName != null) {
+                    // the system proxy, as the web view uses it, with the credentials that the view gives to its proxy
+                    handler.DefaultProxyCredentials = new NetworkCredential(k.ProxyUserName, k.ProxyPassword);
+                }
+                return new HttpClient(handler);
+            });
+        }
 
         private async Task<ResourceResponse> CreateResponseAsync(ResourceHandler resourceHandler, int redirectsFollowed) {
             if (string.IsNullOrEmpty(resourceHandler.RedirectUrl)) {
@@ -102,8 +119,7 @@ namespace WebViewControl {
                 };
             }
 
-            // The native web views do not follow redirects of the custom schemes, so the redirect is resolved here and its content
-            // is served in place of the original url. A redirect wins over a response that was also set.
+            // A redirect wins over a response that was also set.
             if (resourceHandler.AutoDisposeStream) {
                 resourceHandler.Response?.Dispose();
             }
@@ -118,7 +134,20 @@ namespace WebViewControl {
             }
 
             if (targetUri.Scheme == Uri.UriSchemeHttp || targetUri.Scheme == Uri.UriSchemeHttps) {
-                using (var httpResponse = await (IgnoreCertificateErrors ? RedirectsHttpClientIgnoringCertificateErrors : RedirectsHttpClient).Value.GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false)) {
+                if (browser.FollowsSchemeRedirects) {
+                    // the web view loads the target itself, with its cookies, its proxy and the origin of the target
+                    var headers = new NameValueCollection { ["Location"] = targetUri.AbsoluteUri };
+                    return new ResourceResponse { StatusCode = 302, Headers = headers };
+                }
+
+                // The web view does not follow the redirect: the target is fetched here and served in place of the original url (so it has the
+                // origin of the application, and not the cookies of the view).
+                using (var httpResponse = await GetRedirectsHttpClient().GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false)) {
+                    if (!httpResponse.IsSuccessStatusCode) {
+                        // only the status: what a failing server or proxy answers (a 407 page...) must not be served with the origin of the application
+                        NativeTrace.Write($"the redirect to {targetUri} answered {(int)httpResponse.StatusCode}");
+                        return new ResourceResponse { StatusCode = (int)httpResponse.StatusCode };
+                    }
                     var content = await httpResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                     return new ResourceResponse {
                         StatusCode = (int)httpResponse.StatusCode,
@@ -154,6 +183,12 @@ namespace WebViewControl {
             }
 
             return false;
+        }
+
+        void INativeBrowserOwner.OnFocusLeft() {
+            if (!isDisposing) {
+                ExecuteWithAsyncErrorHandling(OnLostFocus);
+            }
         }
 
         void INativeBrowserOwner.OnNavigationCommitted(string url) {
@@ -196,7 +231,13 @@ namespace WebViewControl {
         }
 
         void INativeBrowserOwner.OnAddressChanged(string url) {
-            AsyncExecuteInUI(() => Address = url);
+            AsyncExecuteInUI(() => {
+                // Only the url that the page has now: a value that is already stale when this runs (the page changed its url again meanwhile,
+                // e.g. two history.pushState in a row) differs from the current url, so setting it would navigate back to it.
+                if (!isDisposing && browser.Address == url) {
+                    Address = url;
+                }
+            });
         }
 
         // how many times the process of this view ended: a page that crashes in a loop is not a single event

@@ -26,6 +26,10 @@ namespace WebViewControl {
 
             if (e.Property == AddressProperty) {
                 InternalAddress = (string) e.NewValue;
+            } else if (e.Property.Name == "IWindowService") {
+                // An internal property of WPF that the window sets and its whole content inherits, also when the window is not shown (it never loads
+                // its content then) and when the view is in a panel that is added to the window later: it tells which window hosts the view now.
+                UpdateHostWindow();
             }
         }
 
@@ -56,13 +60,6 @@ namespace WebViewControl {
 
         // the window that hosts the view now (a view can be moved to another window)
         private Window hostWindow;
-
-        // The window is tracked from the moment the view gets a parent (not only once it is loaded): a window that is never shown
-        // never loads its content, and it still has to release the view when it is closed.
-        protected override void OnVisualParentChanged(DependencyObject oldParent) {
-            base.OnVisualParentChanged(oldParent);
-            UpdateHostWindow();
-        }
 
         private void OnLoaded(object sender, RoutedEventArgs e) => UpdateHostWindow();
 

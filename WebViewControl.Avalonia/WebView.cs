@@ -400,7 +400,13 @@ namespace WebViewControl {
                 pendingInitialization = null;
             }
             if (pending != null) {
-                ExecuteWithAsyncErrorHandling(pending);
+                // one by one: an action that fails (a navigation to an invalid address...) must not keep the ones queued after it from running
+                foreach (Action action in pending.GetInvocationList()) {
+                    if (isDisposing) {
+                        break; // an action (or the handler of its error) disposed the view
+                    }
+                    ExecuteWithAsyncErrorHandling(action);
+                }
             }
         }
 
@@ -518,7 +524,8 @@ namespace WebViewControl {
         protected virtual void OnGotFocus() { }
 
         /// <summary>
-        /// Called when the webview is about to loose focus.
+        /// Called when the keyboard navigation (tab) leaves the page, before the focus goes back to the application.
+        /// Raised by the WebView2 backend only: WKWebView does not tell when the tab navigation leaves the page.
         /// </summary>
         protected virtual void OnLostFocus() { }
 

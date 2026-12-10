@@ -71,6 +71,7 @@ namespace WebViewControl.Native.Mac {
                     .AddMethod("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunConfirmPanel, "v@:@@@@?")
                     .AddMethod("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunTextInputPanel, "v@:@@@@@?")
                     .AddMethod("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunOpenPanel, "v@:@@@@?")
+                    .AddMethod("observeValueForKeyPath:ofObject:change:context:", (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&ObserveValue, "v@:@@@^v")
                     .Register();
             }
         }
@@ -127,8 +128,12 @@ namespace WebViewControl.Native.Mac {
                 var url = FromNSUrl(Send(request, Sel("URL")));
                 var method = FromNSString(Send(request, Sel("HTTPMethod")));
                 var targetFrame = Send(navigationAction, Sel("targetFrame"));
-                // no target frame means that the navigation would open a new window
-                var isMainFrame = targetFrame == IntPtr.Zero || SendBool(targetFrame, Sel("isMainFrame")) != 0;
+                if (targetFrame == IntPtr.Zero) {
+                    // A new window (target=_blank, window.open): allowed, so that WebKit asks the UI delegate for it (CreateWebView), which reports
+                    // it as a popup and never creates it. It is not a navigation of the view, BeforeNavigate is not raised for it.
+                    return;
+                }
+                var isMainFrame = SendBool(targetFrame, Sel("isMainFrame")) != 0;
                 const long WKNavigationTypeBackForward = 2;
                 var isBackForward = SendLong(navigationAction, Sel("navigationType")) == WKNavigationTypeBackForward;
                 cancel = browser.OnNavigationRequested(url, method, isMainFrame, isBackForward);
@@ -176,6 +181,14 @@ namespace WebViewControl.Native.Mac {
         private static void ContentProcessDidTerminate(IntPtr self, IntPtr selector, IntPtr webView) {
             var browser = Owner(self);
             browser?.Guard(() => browser.OnContentProcessTerminated());
+        }
+
+        // ---- key value observing (the title and the url of the web view) ----------------------------------------------
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+        private static void ObserveValue(IntPtr self, IntPtr selector, IntPtr keyPath, IntPtr obj, IntPtr change, IntPtr context) {
+            var browser = Owner(self);
+            browser?.Guard(() => browser.OnObservedValueChanged(FromNSString(keyPath)));
         }
 
         // ---- WKUIDelegate ---------------------------------------------------------------------------------------------
@@ -318,12 +331,22 @@ namespace WebViewControl.Native.Mac {
             // The block must be called, and released, exactly once: the owner can answer twice, or answer and then fail (which leaves
             // the dialog as "not handled" below). The answer is decided here, before it is dispatched to the UI thread.
             var answered = new OnceOnly();
+            // an owner that never answers must not leave the block uncalled when the view is disposed (tracked before the owner is asked:
+            // it can answer before it returns)
+            Action dismiss = () => {
+                if (answered.TryEnter()) {
+                    CompleteDialog(kind, handler, false, null);
+                    Block_release(handler);
+                }
+            };
+            browser.TrackDialog(dismiss);
             var handled = false;
             browser.Guard(() => {
                 handled = browser.OnJavascriptDialog(kind, text, defaultText, (accepted, value) => {
                     if (!answered.TryEnter()) {
                         return;
                     }
+                    browser.UntrackDialog(dismiss);
                     // WebKit expects its completion handler to be called, also when the web view is gone: the dialog is dismissed then
                     browser.RunOnUIThread(() => {
                         CompleteDialog(kind, handler, accepted, value);
@@ -335,18 +358,10 @@ namespace WebViewControl.Native.Mac {
                 });
             });
 
-            if (!handled && answered.TryEnter()) {
+            if (!handled) {
                 // no one is interested in the dialog, dismiss it
-                CompleteDialog(kind, handler, false, null);
-                Block_release(handler);
-            } else if (handled) {
-                // an owner that never answers must not leave the block uncalled when the view is disposed
-                browser.TrackDialog(() => {
-                    if (answered.TryEnter()) {
-                        CompleteDialog(kind, handler, false, null);
-                        Block_release(handler);
-                    }
-                });
+                browser.UntrackDialog(dismiss);
+                dismiss();
             }
         }
 

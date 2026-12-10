@@ -52,13 +52,19 @@ namespace Tests.WebView {
             Assert.AreEqual(0, NativeJson.DeserializeResult<string[]>("null").Length);
         }
 
-        [Test(Description = "An object parameter takes the closest type: integers are long, dates are DateTime, anything else is text")]
+        [Test(Description = "An object parameter takes the closest type: integers are long, texts stay texts, also when they look like dates")]
         public void ObjectValuesTakeTheClosestType() {
             Assert.AreEqual(5L, NativeJson.DeserializeResult<object>("5"));
             Assert.AreEqual(1.5, NativeJson.DeserializeResult<object>("1.5"));
             Assert.AreEqual(true, NativeJson.DeserializeResult<object>("true"));
             Assert.AreEqual("text", NativeJson.DeserializeResult<object>("\"text\""));
-            Assert.IsInstanceOf<DateTime>(NativeJson.DeserializeResult<object>("\"2024-01-02T03:04:05Z\""));
+            Assert.AreEqual("2024-01-02", NativeJson.DeserializeResult<object>("\"2024-01-02\""));
+            Assert.AreEqual("2024-01-02T03:04:05Z", NativeJson.DeserializeResult<object>("\"2024-01-02T03:04:05Z\""));
+        }
+
+        [Test(Description = "A DateTime target still reads the ISO text of a date")]
+        public void DateTimeValuesAreReadFromTheirText() {
+            Assert.AreEqual(new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc), NativeJson.DeserializeResult<DateTime>("\"2024-01-02T03:04:05Z\"").ToUniversalTime());
         }
 
         [Test(Description = "NaN and the infinities are written with their names (JavaScript values)")]

@@ -216,8 +216,13 @@ namespace WebViewControl {
         private void HandleNativeCall(int callId, string objectName, string methodName, string argumentsJson) {
             var generation = Volatile.Read(ref documentGeneration);
             EnqueueNativeCall(() => {
-                if (isDisposing || generation != Volatile.Read(ref documentGeneration)) {
-                    return; // the document that made the call is gone
+                // A call runs even when the document that made it is gone meanwhile (a page that saves and then reloads: the save must happen).
+                // Only its answer is for that document, and it is dropped (see ResolveNativeCall / RejectNativeCall).
+                if (isDisposing) {
+                    return;
+                }
+                if (generation != Volatile.Read(ref documentGeneration)) {
+                    NativeTrace.Write($"call {callId} from page: {objectName}.{methodName} runs after its document is gone");
                 }
                 HandleNativeCallInQueue(generation, callId, objectName, methodName, argumentsJson);
             });
@@ -793,6 +798,7 @@ namespace WebViewControl {
         /// Waits synchronously for the result of an evaluation.
         /// The results are delivered through the UI thread, so when called from it the application events are processed while waiting
         /// (otherwise the UI thread would block the delivery of the very result it is waiting for).
+        /// Throws <see cref="ObjectDisposedException"/> when the view is disposed while waiting.
         /// </summary>
         internal T WaitForResult<T>(Task<T> task) {
             if (task.IsCompleted || !UIThread.CheckAccess()) {
@@ -805,6 +811,11 @@ namespace WebViewControl {
                 FlushScripts();
                 if (!NativeBrowserFactory.ProcessEvents(10)) {
                     throw new OperationCanceledException("The application is quitting: the result of the script is not waited for anymore");
+                }
+                if (isDisposing) {
+                    // the events processed meanwhile disposed the view (a click that closes its tab...): the evaluation completed with the default
+                    // value, which must not look like what the page answered
+                    throw new ObjectDisposedException(nameof(WebView), "The view was disposed while waiting for the result of a script");
                 }
 
                 if (stopwatch.Elapsed > timeout) {

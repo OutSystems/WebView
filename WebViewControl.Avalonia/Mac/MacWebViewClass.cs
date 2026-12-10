@@ -74,7 +74,12 @@ namespace WebViewControl.Native.Mac {
             var result = new List<string>();
             var count = SendLong(paths, Sel("count"));
             for (long i = 0; i < count; i++) {
-                var path = FromNSString(Send(paths, Sel("objectAtIndex:"), (IntPtr)i));
+                // the pasteboard is filled by another application: its items are only read as strings when they are strings
+                var item = Send(paths, Sel("objectAtIndex:"), (IntPtr)i);
+                if (!IsKindOf(item, "NSString")) {
+                    continue;
+                }
+                var path = FromNSString(item);
                 if (!string.IsNullOrEmpty(path)) {
                     result.Add(path);
                 }

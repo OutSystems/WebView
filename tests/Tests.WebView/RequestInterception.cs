@@ -89,5 +89,73 @@ namespace Tests.WebView {
                 Assert.IsTrue(redirected);
             });
         }
+
+        [Test(Description = "A resource redirected to an http url gets the content of that url")]
+        public async Task RequestRedirectToHttp() {
+            using var server = new LocalHttpServer(200, "window.redirectedScriptRan = true;");
+            await Run(async () => {
+                TargetView.BeforeResourceLoad += (resourceHandler) => {
+                    if (new Uri(resourceHandler.Url).AbsolutePath.TrimStart('/') == ResourceJs) {
+                        resourceHandler.Redirect(server.Url);
+                    }
+                };
+                await Load(HtmlWithResource);
+
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.redirectedScriptRan === true"), "the redirected script did not run");
+            });
+        }
+
+        [Test(Description = "A redirect to an http url that fails is a failed resource: what the server answered is not used")]
+        public async Task RequestRedirectToHttpThatFails() {
+            using var server = new LocalHttpServer(500, "window.errorPageRan = true;");
+            await Run(async () => {
+                TargetView.BeforeResourceLoad += (resourceHandler) => {
+                    if (new Uri(resourceHandler.Url).AbsolutePath.TrimStart('/') == ResourceJs) {
+                        resourceHandler.Redirect(server.Url);
+                    }
+                };
+                await Load(HtmlWithResource);
+
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.scriptFailed === true"), "the script did not fail");
+                Assert.IsFalse(await TargetView.EvaluateScript<bool>("return window.errorPageRan === true"), "the content of the error was run");
+            });
+        }
+
+        // answers every request with the same status and javascript, on a free port of localhost
+        private sealed class LocalHttpServer : IDisposable {
+
+            private readonly System.Net.HttpListener listener = new System.Net.HttpListener();
+
+            public LocalHttpServer(int status, string script) {
+                var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                probe.Start();
+                var port = ((System.Net.IPEndPoint) probe.LocalEndpoint).Port;
+                probe.Stop();
+
+                Url = $"http://localhost:{port}/redirected.js";
+                listener.Prefixes.Add($"http://localhost:{port}/");
+                listener.Start();
+                Task.Run(async () => {
+                    while (listener.IsListening) {
+                        System.Net.HttpListenerContext context;
+                        try {
+                            context = await listener.GetContextAsync();
+                        } catch (Exception) {
+                            return; // stopped
+                        }
+                        var content = System.Text.Encoding.UTF8.GetBytes(script);
+                        context.Response.StatusCode = status;
+                        context.Response.ContentType = "application/javascript";
+                        context.Response.ContentLength64 = content.Length;
+                        context.Response.OutputStream.Write(content, 0, content.Length);
+                        context.Response.Close();
+                    }
+                });
+            }
+
+            public string Url { get; }
+
+            public void Dispose() => listener.Close();
+        }
     }
 }

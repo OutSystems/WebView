@@ -144,6 +144,10 @@ namespace WebViewControl.Native {
         void OnProcessTerminated(ProcessTerminationReason reason, string details);
         /// <returns>True when the popup request was handled</returns>
         bool OnPopupRequested(string url);
+        /// <summary>
+        /// The keyboard navigation (tab) left the page: the focus goes back to the application.
+        /// </summary>
+        void OnFocusLeft();
         /// <returns>True when the dialog was handled by the owner (it must call <paramref name="complete"/> later), false to use the default behavior</returns>
         bool OnJavascriptDialog(JavascriptDialogKind kind, string message, string defaultValue, Action<bool, string> complete);
         /// <summary>
@@ -184,6 +188,12 @@ namespace WebViewControl.Native {
         /// True when the native web view is ready to be used.
         /// </summary>
         bool IsCreated { get; }
+
+        /// <summary>
+        /// True when the native web view follows a redirect (a 3xx status with a Location header) answered to a request of a custom scheme.
+        /// When false, the redirects to http(s) are fetched by the control and served in place of the original url.
+        /// </summary>
+        bool FollowsSchemeRedirects { get; }
 
         /// <summary>
         /// Starts creating the underlying native web view, if not created yet. The creation can be asynchronous, in that case

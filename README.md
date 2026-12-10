@@ -29,7 +29,7 @@ See [WebViewControl.Avalonia/README.md](WebViewControl.Avalonia/README.md) and [
 It provides the following features:
 - Strongly-typed javascript evaluation: results of javascript evaluation returns the appropriate type
 - Scripts are aggregated and executed in bulk for improved performance
-- Ability to evaluate javascript synchronously
+- Ability to evaluate javascript synchronously (from the UI thread through a nested event loop, see `WebViewControl.Avalonia/README.md`)
 - Javascript error handling with call stack information
 - Events to intercept and respond to resources loading
 - Ability to load embedded resources using custom protocols

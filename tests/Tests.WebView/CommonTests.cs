@@ -1,4 +1,5 @@
-﻿using System.Threading.Tasks;
+﻿using System;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using NUnit.Framework;
 using WebViewControl;
@@ -55,6 +56,29 @@ namespace Tests.WebView {
                 } finally {
                     window.Close();
                 }
+            });
+        }
+
+        [Test(Description = "A title and an url that the page changes without navigating (document.title, history.pushState) are reported")]
+        public async Task TitleAndAddressChangesWithoutNavigationAreReported() {
+            await Run(async () => {
+                await Load("<html><head><title>first</title></head><body></body></html>");
+
+                var titleChanged = new TaskCompletionSource<string>();
+                TargetView.TitleChanged += () => {
+                    if (TargetView.Title == "second") {
+                        titleChanged.TrySetResult(TargetView.Title);
+                    }
+                };
+                TargetView.ExecuteScript("document.title = 'second'");
+                Assert.AreEqual("second", await titleChanged.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+
+                TargetView.ExecuteScript("history.pushState(null, '', 'pushed')");
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while ((TargetView.Address == null || !TargetView.Address.EndsWith("/pushed")) && DateTime.UtcNow < deadline) {
+                    await Task.Delay(50);
+                }
+                StringAssert.EndsWith("/pushed", TargetView.Address);
             });
         }
     }

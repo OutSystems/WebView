@@ -216,8 +216,9 @@ namespace Tests.WebView {
         [Test(Description = "An evaluation that is in flight when the page is replaced fails: a default value would look like a result")]
         public async Task EvaluationInFlightDuringANavigationFails() {
             await Run(async () => {
-                var evaluation = TargetView.EvaluateScript<bool>("return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
-                await Task.Delay(300); // sent to the page and waiting there
+                var evaluation = TargetView.EvaluateScript<bool>("window.evaluationStarted = true; return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                // the scripts are sent in order: when this one answers, the first one runs in the page and waits there
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.evaluationStarted === true"), "the evaluation did not start");
 
                 await Load("<html><body>another page</body></html>");
 

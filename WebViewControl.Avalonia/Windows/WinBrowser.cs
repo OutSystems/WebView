@@ -166,6 +166,8 @@ namespace WebViewControl.Native.Win {
 
         public bool IsCreated => isInitialized;
 
+        public bool FollowsSchemeRedirects => true;
+
         public bool IsWebSecurityDisabled { get; set; }
 
         // ---- creation ------------------------------------------------------------------------------------------------
@@ -246,8 +248,12 @@ namespace WebViewControl.Native.Win {
         }
 
         // By default the SDK demands an installed WebView2 runtime at least as new as the SDK itself, which fails (and the whole
-        // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough.
-        private const string MinimumRuntimeVersion = "1.0.1150.38";
+        // web view with it) on machines whose Evergreen runtime was not updated yet. The oldest runtime with the features used here is enough:
+        // ExecuteScriptWithResultAsync (ICoreWebView2_21, stable in the SDK 1.0.2277.86) is the newest of them, after NavigationKind (1901),
+        // AdditionalObjects (1661), the custom scheme registrations (1587) and ServerCertificateErrorDetected (1245). It is a runtime version (the
+        // SDK 1.0.x.y needs the runtime N.0.x.y): an older runtime fails the creation of the environment with a clear error instead of an invalid
+        // cast when one of these is used. A new API from a newer interface has to raise it.
+        private const string MinimumRuntimeVersion = "121.0.2277.86";
 
         /// <summary>
         /// The version of the WebView2 runtime that is installed (the evergreen runtime updates itself, so it can change while the application runs).
@@ -462,6 +468,7 @@ namespace WebViewControl.Native.Win {
             core.ContentLoading += OnContentLoading;
             core.NavigationCompleted += OnNavigationCompleted;
             core.DocumentTitleChanged += OnDocumentTitleChanged;
+            core.SourceChanged += OnSourceChanged; // also the url changes without a navigation (history.pushState, fragments)
             core.NewWindowRequested += OnNewWindowRequested;
             core.ProcessFailed += OnProcessFailed;
             core.WebMessageReceived += OnWebMessageReceived;
@@ -803,6 +810,10 @@ namespace WebViewControl.Native.Win {
             });
         }
 
+        private void OnSourceChanged(object sender, CoreWebView2SourceChangedEventArgs e) {
+            Guard(() => owner.OnAddressChanged(Address));
+        }
+
         private void OnDocumentTitleChanged(object sender, object e) {
             Guard(NotifyTitle);
         }
@@ -830,6 +841,12 @@ namespace WebViewControl.Native.Win {
                              e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
                 var details = DescribeProcessFailure(e);
                 Guard(() => owner.OnProcessTerminated(reason, details));
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed) {
+                    // the controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout,
+                    // the parent window of a tab switch) throws, so they are released, and the view behaves as one that is not created
+                    isInitialized = false;
+                    Guard(ReleaseController);
+                }
             } else {
                 // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
                 NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
@@ -930,6 +947,7 @@ namespace WebViewControl.Native.Win {
         private void OnMoveFocusRequested(object sender, CoreWebView2MoveFocusRequestedEventArgs e) {
             // tab navigation reached the end of the page, give the focus back to the avalonia window
             e.Handled = true;
+            Guard(owner.OnFocusLeft);
             Guard(() => {
                 if (hostWindow != IntPtr.Zero) {
                     var root = Win32.GetAncestor(hostWindow, Win32.GA_ROOT);
@@ -1038,27 +1056,41 @@ namespace WebViewControl.Native.Win {
         /// its creation failed half way, so that the next attempt does not start another one on top of it.
         /// </summary>
         private void ReleaseController() {
-            if (core != null) {
-                core.WebResourceRequested -= OnWebResourceRequested;
-                core.NavigationStarting -= OnNavigationStarting;
-                core.FrameNavigationStarting -= OnFrameNavigationStarting;
-                core.ContentLoading -= OnContentLoading;
-                core.NavigationCompleted -= OnNavigationCompleted;
-                core.DocumentTitleChanged -= OnDocumentTitleChanged;
-                core.NewWindowRequested -= OnNewWindowRequested;
-                core.ProcessFailed -= OnProcessFailed;
-                core.WebMessageReceived -= OnWebMessageReceived;
-                core.ScriptDialogOpening -= OnScriptDialogOpening;
-                core.BasicAuthenticationRequested -= OnBasicAuthenticationRequested;
-                core.ServerCertificateErrorDetected -= OnServerCertificateErrorDetected;
-                core.Stop();
-                core = null;
+            // The fields are cleared first, so that nothing uses them again even when this fails: the web view and the controller
+            // of a browser process that ended throw on any call.
+            var released = core;
+            core = null;
+            var closed = controller;
+            controller = null;
+
+            if (released != null) {
+                try {
+                    released.WebResourceRequested -= OnWebResourceRequested;
+                    released.NavigationStarting -= OnNavigationStarting;
+                    released.FrameNavigationStarting -= OnFrameNavigationStarting;
+                    released.ContentLoading -= OnContentLoading;
+                    released.NavigationCompleted -= OnNavigationCompleted;
+                    released.DocumentTitleChanged -= OnDocumentTitleChanged;
+                    released.SourceChanged -= OnSourceChanged;
+                    released.NewWindowRequested -= OnNewWindowRequested;
+                    released.ProcessFailed -= OnProcessFailed;
+                    released.WebMessageReceived -= OnWebMessageReceived;
+                    released.ScriptDialogOpening -= OnScriptDialogOpening;
+                    released.BasicAuthenticationRequested -= OnBasicAuthenticationRequested;
+                    released.ServerCertificateErrorDetected -= OnServerCertificateErrorDetected;
+                    released.Stop();
+                } catch (COMException e) {
+                    NativeTrace.Write("releasing the web view failed (its browser process ended): " + e.Message);
+                }
             }
 
-            if (controller != null) {
-                controller.MoveFocusRequested -= OnMoveFocusRequested;
-                controller.Close();
-                controller = null;
+            if (closed != null) {
+                try {
+                    closed.MoveFocusRequested -= OnMoveFocusRequested;
+                    closed.Close();
+                } catch (COMException e) {
+                    NativeTrace.Write("closing the controller failed (its browser process ended): " + e.Message);
+                }
             }
         }
 

@@ -51,6 +51,7 @@ namespace WebViewControl.Native.Mac {
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr a, IntPtr b, IntPtr c);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr a, long b, IntPtr c, IntPtr d);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr a, IntPtr b, long c);
+        [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr a, IntPtr b, long c, IntPtr d);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, long a);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, byte a);
         [DllImport(LibObjc, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr receiver, IntPtr selector, double a);
@@ -267,7 +268,6 @@ namespace WebViewControl.Native.Mac {
                 Action<string> callback;
                 lock (SyncRoot) {
                     Callbacks.Remove(id, out callback);
-                    Spent.Add(block);
                 }
 
                 if (callback == null || error == IntPtr.Zero) {
@@ -284,6 +284,12 @@ namespace WebViewControl.Native.Mac {
                 callback(text);
             } catch {
                 // an exception cannot cross into the runtime
+            } finally {
+                // Freed by the next Create, so only once the callback returned: the callback can create blocks itself (a synchronous wait in
+                // the handler of an error runs the event loop, which flushes scripts), and this block is still running then.
+                lock (SyncRoot) {
+                    Spent.Add(block);
+                }
             }
         }
     }

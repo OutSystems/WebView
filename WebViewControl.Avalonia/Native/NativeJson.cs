@@ -70,7 +70,8 @@ namespace WebViewControl.Native {
                     case JsonTokenType.Number:
                         return reader.TryGetInt64(out var integer) ? (object)integer : reader.GetDouble();
                     case JsonTokenType.String:
-                        return reader.TryGetDateTime(out var date) ? (object)date : reader.GetString();
+                        // always text: json cannot tell a date from a text that looks like one (a JavaScript Date arrives as its ISO text too)
+                        return reader.GetString();
                     case JsonTokenType.StartArray:
                         var list = new List<object>();
                         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) {

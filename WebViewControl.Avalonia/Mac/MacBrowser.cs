@@ -103,6 +103,9 @@ namespace WebViewControl.Native.Mac {
 
         public bool IsCreated => webView != IntPtr.Zero;
 
+        // a WKURLSchemeHandler has no public way to answer a redirect
+        public bool FollowsSchemeRedirects => false;
+
         /// <summary>
         /// The version of the WebKit framework that the web views use, like "WebKit 20621.2.5.11.8 (macOS 26.0)". WKWebView has no public version:
         /// it is the one of the framework, which is updated with the OS (and Safari), so the version of macOS is added.
@@ -177,6 +180,11 @@ namespace WebViewControl.Native.Mac {
 
             Send(webView, Sel("setNavigationDelegate:"), bridge);
             Send(webView, Sel("setUIDelegate:"), bridge);
+
+            // the title and the url also change without a navigation (document.title, history.pushState): they are observed
+            foreach (var keyPath in ObservedKeyPaths) {
+                Send(webView, Sel("addObserver:forKeyPath:options:context:"), bridge, NSString(keyPath), NSKeyValueObservingOptionNew, IntPtr.Zero);
+            }
 
             if (!string.IsNullOrEmpty(settings.UserAgent)) {
                 Send(webView, Sel("setCustomUserAgent:"), NSString(settings.UserAgent));
@@ -607,17 +615,47 @@ namespace WebViewControl.Native.Mac {
         internal bool OnNavigationRequested(string url, string method, bool isMainFrame, bool isBackForward) => owner.OnNavigating(url, method, isMainFrame, isBackForward);
 
         internal void OnNavigationCommitted() {
-            owner.OnAddressChanged(Address);
+            NotifyAddress();
             owner.OnNavigationCommitted(Address);
         }
 
         internal void OnNavigationFinished() {
+            NotifyTitle();
+            owner.OnNavigationFinished(Address);
+        }
+
+        private const string TitleKeyPath = "title";
+        private const string UrlKeyPath = "URL";
+        private static readonly string[] ObservedKeyPaths = { TitleKeyPath, UrlKeyPath };
+        private const long NSKeyValueObservingOptionNew = 1;
+
+        private string lastAddress;
+
+        internal void OnObservedValueChanged(string keyPath) {
+            if (disposed) {
+                return;
+            }
+            if (keyPath == TitleKeyPath) {
+                NotifyTitle();
+            } else if (keyPath == UrlKeyPath) {
+                NotifyAddress();
+            }
+        }
+
+        private void NotifyTitle() {
             var title = Title;
             if (title != lastTitle) {
                 lastTitle = title;
                 owner.OnTitleChanged(title);
             }
-            owner.OnNavigationFinished(Address);
+        }
+
+        private void NotifyAddress() {
+            var address = Address;
+            if (address != lastAddress) {
+                lastAddress = address;
+                owner.OnAddressChanged(address);
+            }
         }
 
         internal void OnNavigationFailed(int errorCode, string description, string url) {
@@ -794,6 +832,12 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
+        internal void UntrackDialog(Action dismiss) {
+            lock (openDialogs) {
+                openDialogs.Remove(dismiss);
+            }
+        }
+
         public void Dispose() {
             if (disposed) {
                 return;
@@ -810,6 +854,10 @@ namespace WebViewControl.Native.Mac {
             }
 
             if (webView != IntPtr.Zero) {
+                // an observer that is not removed before the web view is released crashes the process
+                foreach (var keyPath in ObservedKeyPaths) {
+                    Send(webView, Sel("removeObserver:forKeyPath:"), bridge, NSString(keyPath));
+                }
                 Send(webView, Sel("stopLoading"));
                 Send(webView, Sel("setNavigationDelegate:"), IntPtr.Zero);
                 Send(webView, Sel("setUIDelegate:"), IntPtr.Zero);
