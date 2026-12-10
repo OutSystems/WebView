@@ -19,7 +19,10 @@
     transparentPixel.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
     dataTransfer.prototype.setDragImage = function (image, x, y) {
-        var isEmptyImage = image instanceof HTMLImageElement && image.naturalWidth === 0;
+        // not "instanceof HTMLImageElement": the image can come from another frame (the UI editor handles the drags of its content frame from the top
+        // frame, so the image is created there), and each frame has its own HTMLImageElement
+        var isImage = Object.prototype.toString.call(image) === "[object HTMLImageElement]";
+        var isEmptyImage = isImage && image.naturalWidth === 0;
         return originalSetDragImage.call(this, isEmptyImage ? transparentPixel : image, x, y);
     };
 })();
