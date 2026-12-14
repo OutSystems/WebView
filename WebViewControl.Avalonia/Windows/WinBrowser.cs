@@ -162,6 +162,9 @@ namespace WebViewControl.Native.Win {
         private double zoomFactor = 1.0;
         private bool isLoading;
         private string lastTitle;
+        // the page of the web view whose browser process ended, reloaded in the new web view when the application asked for a reload meanwhile
+        private string addressOfEndedBrowser;
+        private bool isReloadPending;
 
         public WinBrowser(INativeBrowserOwner owner) {
             this.owner = owner;
@@ -229,6 +232,7 @@ namespace WebViewControl.Native.Win {
 
                 isInitialized = true;
                 UpdateWebViewParent();
+                ReloadPageOfEndedBrowser();
                 NativeTrace.Write("the web view is initialized");
                 owner.OnBrowserInitialized();
             } catch (Exception e) {
@@ -242,6 +246,7 @@ namespace WebViewControl.Native.Win {
                     }
                 }
                 isCreating = false;
+                ForgetPageOfEndedBrowser();
                 var creationError = e is WebView2RuntimeNotFoundException
                     ? new InvalidOperationException(DescribeMissingRuntime(), e)
                     : e is COMException { HResult: unchecked((int)0x80010106) } // RPC_E_CHANGED_MODE
@@ -657,6 +662,9 @@ namespace WebViewControl.Native.Win {
 
         public void Reload(bool ignoreCache) {
             if (core == null) {
+                // while the web view is created again after its browser process ended, the page it was showing is loaded once it is created
+                // (once, however many reloads are asked). Before the first creation there is nothing to reload.
+                isReloadPending = addressOfEndedBrowser != null;
                 return;
             }
             if (ignoreCache) {
@@ -869,13 +877,24 @@ namespace WebViewControl.Native.Win {
                 var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
                              e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
                 var details = DescribeProcessFailure(e);
-                Guard(() => owner.OnProcessTerminated(reason, details));
-                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed) {
+                var restart = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed;
+                if (restart) {
                     // the controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout,
-                    // the parent window of a tab switch) throws, so they are released and created again in a new browser process
+                    // the parent window of a tab switch) throws, so they are released and created again in a new browser process. Before the
+                    // application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
                     isInitialized = false;
+                    // the address is gone with the web view: the termination is reported with the page it was showing
+                    try {
+                        addressOfEndedBrowser = Address;
+                        details += $", page '{addressOfEndedBrowser}'";
+                    } catch (COMException addressException) {
+                        NativeTrace.Write("the address of the web view of the ended browser process could not be read: " + addressException.Message);
+                    }
                     Guard(ReleaseController);
                     isCreating = false;
+                }
+                Guard(() => owner.OnProcessTerminated(reason, details));
+                if (restart && !disposed) {
                     RestartAfterBrowserProcessExit();
                 }
             } else {
@@ -906,6 +925,7 @@ namespace WebViewControl.Native.Win {
                 var error = new InvalidOperationException($"The WebView2 browser process ended {browserProcessRestarts + 1} times in less than " +
                                                           $"{BrowserProcessRestartsWindow.TotalSeconds:0} seconds: the web view is not created again. {GetRuntimeVersion()}.");
                 NativeTrace.Write(error.Message);
+                ForgetPageOfEndedBrowser();
                 Guard(() => owner.OnBrowserCreationFailed(error));
                 return;
             }
@@ -919,6 +939,22 @@ namespace WebViewControl.Native.Win {
                     Guard(() => Create(preloadWidth, preloadHeight));
                 }
             });
+        }
+
+        private void ReloadPageOfEndedBrowser() {
+            var address = addressOfEndedBrowser;
+            var reload = isReloadPending;
+            ForgetPageOfEndedBrowser();
+            if (reload && Uri.TryCreate(address, UriKind.Absolute, out _)) {
+                NativeTrace.Write($"reloading the page of the browser process that ended: {address}");
+                // what the application queued meanwhile (a navigation) runs after this, when the owner is told that the web view is initialized
+                core.Navigate(address);
+            }
+        }
+
+        private void ForgetPageOfEndedBrowser() {
+            addressOfEndedBrowser = null;
+            isReloadPending = false;
         }
 
         private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e) {

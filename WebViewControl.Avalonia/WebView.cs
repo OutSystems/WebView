@@ -34,6 +34,9 @@ namespace WebViewControl {
 
         private CancellationTokenSource AsyncCancellationTokenSource { get; } = new CancellationTokenSource();
 
+        /// <summary>
+        /// Raised when the native web view is ready. On Windows it is raised again when the web view is created again, after its browser process ended.
+        /// </summary>
         public event Action WebViewInitialized;
 
         /// <summary>
@@ -359,7 +362,10 @@ namespace WebViewControl {
 
         public void Reload(bool ignoreCache = false) {
             RunInUI(() => {
-                if (IsBrowserInitialized && !browser.IsLoading) {
+                if (!IsBrowserInitialized) {
+                    // a web view that is being created again (its browser process ended) reloads its page once it is created; otherwise there is nothing to reload
+                    browser.Reload(ignoreCache);
+                } else if (!browser.IsLoading) {
                     browser.Reload(ignoreCache);
                 }
             });

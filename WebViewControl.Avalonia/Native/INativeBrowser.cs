@@ -236,6 +236,10 @@ namespace WebViewControl.Native {
         bool IsLoading { get; }
 
         void LoadUrl(string url);
+        /// <summary>
+        /// Reloads the page. Also called while the web view is not created: a web view that is being created again (its browser process ended)
+        /// loads the page it was showing once it is created, the others do nothing.
+        /// </summary>
         void Reload(bool ignoreCache);
         void GoBack();
         void GoForward();

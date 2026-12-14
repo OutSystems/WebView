@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using WebViewControl;
 using JavascriptException = WebViewControl.WebView.JavascriptException;
 
 namespace Tests.WebView {
@@ -263,29 +265,81 @@ namespace Tests.WebView {
             });
         }
 
-        [Test(Description = "WebView2: a view whose browser process ended is created again in a new one, and works")]
+        [Test(Description = "WebView2: a view whose browser process ended is created again in a new one, and loads what the handler of the termination loads")]
         public async Task BrowserProcessExitCreatesTheViewAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await Load("<html><body>before</body></html>");
+                await EndBrowserProcess(onTermination: () => TargetView.LoadHtml("<html><body>after</body></html>"));
+                Assert.AreEqual("after", await TargetView.EvaluateScript<string>("return document.body.textContent"));
+            });
+        }
+
+        [Test(Description = "WebView2: a reload asked by the handler of the termination of the browser process loads the page again in the new web view")]
+        public async Task ReloadAfterBrowserProcessExitLoadsThePageAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                var resourceUrl = new ResourceUrl(GetType().Assembly, "Resources", "EmbeddedHtml.html");
+                var loaded = WaitForNavigation();
+                TargetView.LoadResource(resourceUrl);
+                await loaded;
+
+                // reloads asked while the web view is created again are done once
+                await EndBrowserProcess(onTermination: () => {
+                    TargetView.Reload();
+                    TargetView.Reload();
+                });
+                Assert.AreEqual("test", await TargetView.EvaluateScript<string>("return document.documentElement.innerText"));
+            });
+        }
+
+        /// <summary>
+        /// Ends the browser process of the view and waits for the new web view to be initialized and to load a page. <paramref name="onTermination"/>
+        /// runs in the handler of the termination, as the application would react to it, while the web view of the ended process is dead.
+        /// </summary>
+        private async Task EndBrowserProcess(Action onTermination) {
+            var processId = ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId;
+            Assert.AreNotEqual(0u, processId);
+
+            var initialized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnInitialized() => initialized.TrySetResult(true);
+            TargetView.WebViewInitialized += OnInitialized;
+            var navigated = WaitForNavigation();
+            var pendingReaction = onTermination;
+
+            await WithUnhandledExceptionHandling(async () => {
+                System.Diagnostics.Process.GetProcessById((int) processId).Kill();
+                await initialized.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await navigated.WaitAsync(TimeSpan.FromSeconds(30));
+            },
+            e => {
+                if (e is RenderProcessCrashedException || e is RenderProcessKilledException) {
+                    Interlocked.Exchange(ref pendingReaction, null)?.Invoke();
+                }
+                return true;
+            });
+            TargetView.WebViewInitialized -= OnInitialized;
+
+            Assert.IsNull(pendingReaction, "The termination of the browser process was not reported");
+            Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId);
+        }
+
+        private static void IgnoreUnlessWebView2() {
             if (!OperatingSystem.IsWindows()) {
                 Assert.Ignore("WebView2 only: WKWebView has no browser process of its own");
             }
-            await Run(async () => {
-                await WithUnhandledExceptionHandling(async () => {
-                    await Load("<html><body>before</body></html>");
+        }
 
-                    var processId = ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId;
-                    Assert.AreNotEqual(0u, processId);
-                    var initialized = new TaskCompletionSource<bool>();
-                    TargetView.WebViewInitialized += () => initialized.TrySetResult(true);
-
-                    System.Diagnostics.Process.GetProcessById((int) processId).Kill();
-                    await initialized.Task.WaitAsync(TimeSpan.FromSeconds(30));
-
-                    Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId);
-                    await Load("<html><body>after</body></html>");
-                    Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1"));
-                },
-                e => true); // the termination itself is reported as an unhandled exception
-            });
+        private Task WaitForNavigation() {
+            var navigated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnNavigated(string url, string frameName) {
+                if (url != UrlHelper.AboutBlankUrl) {
+                    TargetView.Navigated -= OnNavigated;
+                    navigated.TrySetResult(true);
+                }
+            }
+            TargetView.Navigated += OnNavigated;
+            return navigated.Task;
         }
 
         [Test(Description = "Evaluation of null returns empty array when result is array type")]
