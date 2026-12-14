@@ -130,6 +130,9 @@ namespace WebViewControl.Native.Win {
         private readonly HashSet<string> authenticationAttempts = new HashSet<string>();
 
         private CoreWebView2Environment environment;
+        // the cached environment that this view uses, removed from the cache when its browser process ends
+        private EnvironmentKey environmentKey;
+        private Task<CoreWebView2Environment> environmentTask;
         private CoreWebView2Controller controller;
         private CoreWebView2 core;
         private bool isCreating;
@@ -168,6 +171,11 @@ namespace WebViewControl.Native.Win {
 
         public bool FollowsSchemeRedirects => true;
 
+        /// <summary>
+        /// The id of the browser process of the web view, 0 when it is not created (used by the tests that end the process).
+        /// </summary>
+        internal uint BrowserProcessId => core?.BrowserProcessId ?? 0;
+
         public bool IsWebSecurityDisabled { get; set; }
 
         // ---- creation ------------------------------------------------------------------------------------------------
@@ -190,12 +198,14 @@ namespace WebViewControl.Native.Win {
                 NativeTrace.Write($"creating the web view: runtime folder override={Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") ?? "none"}, runtime={GetRuntimeVersion()}");
                 ignoreCertificateErrors = owner.IgnoreCertificateErrors;
                 var key = new EnvironmentKey(IsWebSecurityDisabled, ignoreCertificateErrors);
-                var environmentTask = GetEnvironmentTask(key);
+                var task = GetEnvironmentTask(key);
+                environmentKey = key;
+                environmentTask = task;
                 try {
-                    environment = await environmentTask;
+                    environment = await task;
                 } catch {
                     // a failed environment must not be kept: the runtime can be installed later, or the folder released
-                    ClearEnvironmentTask(key, environmentTask);
+                    ClearEnvironmentTask(key, task);
                     throw;
                 }
                 NativeTrace.Write("the WebView2 environment is ready, creating the controller");
@@ -289,8 +299,6 @@ namespace WebViewControl.Native.Win {
         private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) => environments.Get(key, Thread.CurrentThread);
 
         private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) => environments.Remove(key, task);
-
-        private static void ClearEnvironmentTasks() => environments.Clear();
 
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
             var settings = WebView.Settings;
@@ -852,9 +860,10 @@ namespace WebViewControl.Native.Win {
         }
 
         private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e) {
-            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
-                // the environments are dead: the views created from now on need new ones
-                ClearEnvironmentTasks();
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && environmentTask != null) {
+                // The environment of this view is dead: the views created from now on need a new one. Only this one: the environments of the
+                // other browser processes are alive, and every view of the dead process gets this event, after one of them may have created the new one.
+                ClearEnvironmentTask(environmentKey, environmentTask);
             }
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
                 var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
@@ -863,14 +872,53 @@ namespace WebViewControl.Native.Win {
                 Guard(() => owner.OnProcessTerminated(reason, details));
                 if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed) {
                     // the controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout,
-                    // the parent window of a tab switch) throws, so they are released, and the view behaves as one that is not created
+                    // the parent window of a tab switch) throws, so they are released and created again in a new browser process
                     isInitialized = false;
                     Guard(ReleaseController);
+                    isCreating = false;
+                    RestartAfterBrowserProcessExit();
                 }
             } else {
                 // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
                 NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
             }
+        }
+
+        // A browser process that keeps ending (a broken runtime, a policy that kills it) must not be started again forever: after this many
+        // restarts within the window, the view is not created again and what waits for it fails.
+        private const int MaxBrowserProcessRestarts = 3;
+        private static readonly TimeSpan BrowserProcessRestartsWindow = TimeSpan.FromMinutes(1);
+
+        private int browserProcessRestarts;
+        private DateTime lastBrowserProcessRestart;
+
+        /// <summary>
+        /// Creates the web view again, in a new browser process, so that the view works again without waiting for its host to be attached again:
+        /// what the application does after the termination is reported (a reload, scripts) runs on it once it is created.
+        /// </summary>
+        private void RestartAfterBrowserProcessExit() {
+            var now = DateTime.UtcNow;
+            if (now - lastBrowserProcessRestart > BrowserProcessRestartsWindow) {
+                browserProcessRestarts = 0;
+            }
+
+            if (browserProcessRestarts >= MaxBrowserProcessRestarts) {
+                var error = new InvalidOperationException($"The WebView2 browser process ended {browserProcessRestarts + 1} times in less than " +
+                                                          $"{BrowserProcessRestartsWindow.TotalSeconds:0} seconds: the web view is not created again. {GetRuntimeVersion()}.");
+                NativeTrace.Write(error.Message);
+                Guard(() => owner.OnBrowserCreationFailed(error));
+                return;
+            }
+
+            browserProcessRestarts++;
+            lastBrowserProcessRestart = now;
+            NativeTrace.Write($"the browser process ended, creating the web view again (restart {browserProcessRestarts} of {MaxBrowserProcessRestarts})");
+            // not from within the event of the web view that is gone
+            UIThread.Post(() => {
+                if (!disposed) {
+                    Guard(() => Create(preloadWidth, preloadHeight));
+                }
+            });
         }
 
         private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e) {

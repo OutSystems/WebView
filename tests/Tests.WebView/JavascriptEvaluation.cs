@@ -248,6 +248,46 @@ namespace Tests.WebView {
             });
         }
 
+        [Test(Description = "A script that was not sent yet when the process of the page ends fails: it was for the page that is gone, it must not run in the next one")]
+        public async Task ScriptQueuedWhenTheProcessEndsFails() {
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    var evaluation = TargetView.EvaluateScript<int>("return 1 + 1");
+                    // (the scripts are sent from a call that is posted to the UI thread: this one is still queued)
+                    ((WebViewControl.Native.INativeBrowserOwner) TargetView).OnProcessTerminated(WebViewControl.Native.ProcessTerminationReason.Crashed, "kind RenderProcessExited");
+
+                    var exception = await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                    StringAssert.StartsWith("ContextReleased", exception.Message);
+                },
+                e => true); // the termination itself is reported as an unhandled exception
+            });
+        }
+
+        [Test(Description = "WebView2: a view whose browser process ended is created again in a new one, and works")]
+        public async Task BrowserProcessExitCreatesTheViewAgain() {
+            if (!OperatingSystem.IsWindows()) {
+                Assert.Ignore("WebView2 only: WKWebView has no browser process of its own");
+            }
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    await Load("<html><body>before</body></html>");
+
+                    var processId = ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId;
+                    Assert.AreNotEqual(0u, processId);
+                    var initialized = new TaskCompletionSource<bool>();
+                    TargetView.WebViewInitialized += () => initialized.TrySetResult(true);
+
+                    System.Diagnostics.Process.GetProcessById((int) processId).Kill();
+                    await initialized.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                    Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId);
+                    await Load("<html><body>after</body></html>");
+                    Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1"));
+                },
+                e => true); // the termination itself is reported as an unhandled exception
+            });
+        }
+
         [Test(Description = "Evaluation of null returns empty array when result is array type")]
         public async Task EvaluationReturnsEmptyArraysWhenNull() {
             await Run(async () => {

@@ -577,6 +577,23 @@ namespace WebViewControl {
             AbortRunningEvaluations(error);
         }
 
+        /// <summary>
+        /// The scripts that were not sent yet fail with <paramref name="error"/> (the ones that do not wait for a result are dropped).
+        /// </summary>
+        private void FailQueuedScripts(Exception error) {
+            ScriptTask[] pending;
+            lock (pendingScripts) {
+                pending = pendingScripts.ToArray();
+                pendingScripts.Clear();
+            }
+            if (pending.Length > 0) {
+                NativeTrace.Write($"{pending.Length} scripts that were not sent yet are dropped: {error.Message}");
+            }
+            foreach (var task in pending) {
+                task.Completion?.TrySetException(error);
+            }
+        }
+
         private void ClearCreationFailure() {
             lock (pendingScripts) {
                 creationFailure = null;

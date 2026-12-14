@@ -246,6 +246,8 @@ namespace WebViewControl {
         void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason, string details) {
             // scripts that were running will never complete
             HandleContextReleased();
+            // and the ones that were waiting to be sent were for the page that is gone: they must not run in the next one
+            FailQueuedScripts(new JavascriptException("ContextReleased", "The process of the page ended before the script was run"));
 
             var crashCount = Interlocked.Increment(ref processTerminationCount);
             var message = $"WebView render process terminated ({reason}; {details}; page '{browser.Address}'; {NativeRuntimeVersion}; termination {crashCount} of this view)";

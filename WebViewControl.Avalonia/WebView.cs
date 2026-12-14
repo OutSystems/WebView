@@ -18,6 +18,11 @@ namespace WebViewControl {
         private object SyncRoot { get; } = new object();
 
         private INativeBrowser browser;
+
+        /// <summary>
+        /// The native web view (used by the tests).
+        /// </summary>
+        internal INativeBrowser NativeBrowser => browser;
         private NativeBrowserHost host;
         private bool isDeveloperToolsOpened;
         private Action pendingInitialization;
