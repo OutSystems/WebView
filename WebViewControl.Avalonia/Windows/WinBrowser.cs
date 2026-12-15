@@ -657,6 +657,7 @@ namespace WebViewControl.Native.Win {
             if (!Uri.TryCreate(url, UriKind.Absolute, out _)) {
                 throw new ArgumentException($"Invalid url: {url}", nameof(url));
             }
+            ForgetPageOfEndedBrowser(); // the application loads another page: it is the one to show again
             core.Navigate(url);
         }
 
@@ -829,8 +830,12 @@ namespace WebViewControl.Native.Win {
 
         private void OnContentLoading(object sender, CoreWebView2ContentLoadingEventArgs e) {
             Guard(() => {
-                owner.OnAddressChanged(Address);
-                owner.OnNavigationCommitted(Address);
+                var address = Address;
+                if (!string.IsNullOrEmpty(address) && address != UrlHelper.AboutBlankUrl) {
+                    ForgetPageOfEndedBrowser(); // the page that was reloaded (or the one the application loaded instead) is shown: the previous one is not needed
+                }
+                owner.OnAddressChanged(address);
+                owner.OnNavigationCommitted(address);
             });
         }
 
@@ -883,13 +888,7 @@ namespace WebViewControl.Native.Win {
                     // the parent window of a tab switch) throws, so they are released and created again in a new browser process. Before the
                     // application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
                     isInitialized = false;
-                    // the address is gone with the web view: the termination is reported with the page it was showing
-                    try {
-                        addressOfEndedBrowser = Address;
-                        details += $", page '{addressOfEndedBrowser}'";
-                    } catch (COMException addressException) {
-                        NativeTrace.Write("the address of the web view of the ended browser process could not be read: " + addressException.Message);
-                    }
+                    Guard(RememberPageOfEndedBrowser);
                     Guard(ReleaseController);
                     isCreating = false;
                 }
@@ -941,10 +940,30 @@ namespace WebViewControl.Native.Win {
             });
         }
 
+        /// <summary>
+        /// Keeps the address of the page the web view was showing, which is gone with the web view, to load it again in the new one (see <see cref="Reload"/>).
+        /// It stays out of the details of the termination, which are reported and logged: an address can carry tokens in its query string.
+        /// </summary>
+        private void RememberPageOfEndedBrowser() {
+            string address;
+            try {
+                address = Address;
+            } catch (Exception e) {
+                // the web view of a browser process that ended can throw on any call: the page is lost, the termination is reported anyway
+                NativeTrace.Write("the address of the web view of the ended browser process could not be read: " + e.Message);
+                return;
+            }
+            // a view that ended again before its reloaded page committed shows a blank one: the page it was reloading is the one to keep
+            if (!string.IsNullOrEmpty(address) && address != UrlHelper.AboutBlankUrl) {
+                addressOfEndedBrowser = address;
+            }
+        }
+
         private void ReloadPageOfEndedBrowser() {
             var address = addressOfEndedBrowser;
             var reload = isReloadPending;
-            ForgetPageOfEndedBrowser();
+            // the address is kept until a page commits (see OnContentLoading): the new web view can end before it does
+            isReloadPending = false;
             if (reload && Uri.TryCreate(address, UriKind.Absolute, out _)) {
                 NativeTrace.Write($"reloading the page of the browser process that ended: {address}");
                 // what the application queued meanwhile (a navigation) runs after this, when the owner is told that the web view is initialized
