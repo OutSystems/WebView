@@ -271,7 +271,7 @@ namespace Tests.WebView {
             await Run(async () => {
                 await Load("<html><body>before</body></html>");
                 await EndBrowserProcess(onTermination: () => TargetView.LoadHtml("<html><body>after</body></html>"));
-                Assert.AreEqual("after", await TargetView.EvaluateScript<string>("return document.body.textContent"));
+                Assert.AreEqual("after", await WaitForPageText("return document.body.textContent", "after"));
             });
         }
 
@@ -279,49 +279,86 @@ namespace Tests.WebView {
         public async Task ReloadAfterBrowserProcessExitLoadsThePageAgain() {
             IgnoreUnlessWebView2();
             await Run(async () => {
-                var resourceUrl = new ResourceUrl(GetType().Assembly, "Resources", "EmbeddedHtml.html");
-                var loaded = WaitForNavigation();
-                TargetView.LoadResource(resourceUrl);
-                await loaded;
+                await LoadEmbeddedPage();
 
                 // reloads asked while the web view is created again are done once
                 await EndBrowserProcess(onTermination: () => {
                     TargetView.Reload();
                     TargetView.Reload();
                 });
-                Assert.AreEqual("test", await TargetView.EvaluateScript<string>("return document.documentElement.innerText"));
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
             });
         }
 
+        [Test(Description = "WebView2: a reload asked after the browser process ended again, before the reloaded page committed, loads the page again and not a blank one")]
+        public async Task ReloadAfterTheBrowserProcessEndedAgainBeforeThePageCommittedLoadsThePageAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await LoadEmbeddedPage();
+
+                // the new web view is killed as soon as it is initialized: the page that was reloaded has not committed yet, its address is blank
+                await EndBrowserProcess(onTermination: () => TargetView.Reload(), terminations: 2);
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
+            });
+        }
+
+        private const string EmbeddedPageTextScript = "return document.documentElement.innerText";
+
+        private async Task LoadEmbeddedPage() {
+            var loaded = WaitForNavigation();
+            TargetView.LoadResource(new ResourceUrl(GetType().Assembly, "Resources", "EmbeddedHtml.html"));
+            await loaded;
+        }
+
         /// <summary>
-        /// Ends the browser process of the view and waits for the new web view to be initialized and to load a page. <paramref name="onTermination"/>
-        /// runs in the handler of the termination, as the application would react to it, while the web view of the ended process is dead.
+        /// Ends the browser process of the view <paramref name="terminations"/> times (the web view created after each one is ended as soon as it is
+        /// initialized, but the last) and waits for the last new web view to be initialized. <paramref name="onTermination"/> runs in the handler of each
+        /// termination, as the application would react to it, while the web view of the ended process is dead.
         /// </summary>
-        private async Task EndBrowserProcess(Action onTermination) {
+        private async Task EndBrowserProcess(Action onTermination, int terminations = 1) {
             var processId = ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId;
             Assert.AreNotEqual(0u, processId);
 
-            var initialized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnInitialized() => initialized.TrySetResult(true);
+            var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var initializations = 0;
+            var reportedTerminations = 0;
+            void OnInitialized() {
+                if (++initializations < terminations) {
+                    System.Diagnostics.Process.GetProcessById((int) ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId).Kill();
+                } else {
+                    finished.TrySetResult(true);
+                }
+            }
             TargetView.WebViewInitialized += OnInitialized;
-            var navigated = WaitForNavigation();
-            var pendingReaction = onTermination;
 
             await WithUnhandledExceptionHandling(async () => {
                 System.Diagnostics.Process.GetProcessById((int) processId).Kill();
-                await initialized.Task.WaitAsync(TimeSpan.FromSeconds(30));
-                await navigated.WaitAsync(TimeSpan.FromSeconds(30));
+                await finished.Task.WaitAsync(TimeSpan.FromSeconds(60));
             },
             e => {
                 if (e is RenderProcessCrashedException || e is RenderProcessKilledException) {
-                    Interlocked.Exchange(ref pendingReaction, null)?.Invoke();
+                    reportedTerminations++;
+                    onTermination();
                 }
                 return true;
             });
             TargetView.WebViewInitialized -= OnInitialized;
 
-            Assert.IsNull(pendingReaction, "The termination of the browser process was not reported");
+            Assert.AreEqual(terminations, reportedTerminations, "Every termination of the browser process should be reported");
             Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId);
+        }
+
+        /// <summary>
+        /// The text the script returns once the page shows it: the new web view loads its page after it is initialized.
+        /// </summary>
+        private async Task<string> WaitForPageText(string script, string expected) {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var text = await TargetView.EvaluateScript<string>(script);
+            while (text != expected && DateTime.UtcNow < deadline) {
+                await Task.Delay(100);
+                text = await TargetView.EvaluateScript<string>(script);
+            }
+            return text;
         }
 
         private static void IgnoreUnlessWebView2() {
