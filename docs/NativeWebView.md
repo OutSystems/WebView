@@ -256,7 +256,7 @@ still attaches the inspector.
 
 * **Windows** uses WebView2, see `WebViewControl.Avalonia/README.md` (WebView2 specifics).
 * **x64 Macs**: the code path differs (`objc_msgSend_stret` for struct returns); it was verified on an x64 Mac.
-* **`ExternalResourceRequested` never fires**: `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
+* **`ExternalResourceRequested` never fires on macOS** (on Windows the `http(s)` requests are offered to `BeforeResourceLoad`, and go to the network when not served): `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
   must use a custom scheme. `http(s)` resources still load from the network (see [10.3](#103-https-resources-the-application-served-itself)).
 * **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** to `http(s)` are followed by WebView2 and fetched by the control on macOS ([4.1](#41-resources-embedded-custom-local)).
 * **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.

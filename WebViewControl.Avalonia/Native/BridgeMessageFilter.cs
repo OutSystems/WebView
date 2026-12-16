@@ -54,10 +54,19 @@ namespace WebViewControl.Native {
         /// <summary>
         /// Whether a message posted by a frame reaches the registered objects: only the documents of the origin of the top document are
         /// bridged (the frames of another origin cannot be trusted to call them), except for the drag of files, which is tracked in every frame
-        /// that is trusted.
+        /// that is trusted. The documents without an origin of their own (about:, data:) are never bridged.
         /// </summary>
         public static bool ShouldBridge(string message, string source, string topDocument, string[] applicationSchemes) {
-            return IsSameOrigin(source, topDocument) || (IsFileDragMessage(message) && IsTrustedFrame(source, topDocument, applicationSchemes));
+            return (IsSameOrigin(source, topDocument) && !HasOpaqueOrigin(source)) || (IsFileDragMessage(message) && IsTrustedFrame(source, topDocument, applicationSchemes));
+        }
+
+        /// <summary>
+        /// Whether the address is of a document that has no origin of its own (about: and data:): a frame of a third party page can create one
+        /// with the very same address as the top document, so the address does not tell who posted.
+        /// </summary>
+        public static bool HasOpaqueOrigin(string source) {
+            return Uri.TryCreate(source, UriKind.Absolute, out var uri)
+                && (string.Equals(uri.Scheme, "about", StringComparison.OrdinalIgnoreCase) || string.Equals(uri.Scheme, "data", StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>

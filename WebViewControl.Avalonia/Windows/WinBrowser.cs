@@ -109,6 +109,10 @@ namespace WebViewControl.Native.Win {
     /// </summary>
     internal sealed class WinBrowser : INativeBrowser {
 
+        private static readonly string[] ExternalSchemes = { Uri.UriSchemeHttp, Uri.UriSchemeHttps };
+
+        private static bool IsExternalUrl(string url) => url != null && ExternalSchemes.Any(scheme => url.StartsWith(scheme + "://", StringComparison.OrdinalIgnoreCase));
+
         private static readonly string[] Schemes = { ResourceUrl.EmbeddedScheme, ResourceUrl.CustomScheme, ResourceUrl.LocalScheme };
 
         // The environment (the browser process and its user data folder) is shared by the web views that need the same browser
@@ -196,7 +200,11 @@ namespace WebViewControl.Native.Win {
             CreateAsync();
         }
 
+        // Identifies the creation in progress: the browser process can end while a creation awaits, and the one that replaces it must not be mixed up with it
+        private int creationId;
+
         private async void CreateAsync() {
+            var id = ++creationId;
             try {
                 NativeTrace.Write($"creating the web view: runtime folder override={Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") ?? "none"}, runtime={GetRuntimeVersion()}");
                 ignoreCertificateErrors = owner.IgnoreCertificateErrors;
@@ -212,21 +220,22 @@ namespace WebViewControl.Native.Win {
                     throw;
                 }
                 NativeTrace.Write("the WebView2 environment is ready, creating the controller");
-                if (disposed) {
+                if (disposed || id != creationId) {
                     return;
                 }
 
-                controller = await environment.CreateCoreWebView2ControllerAsync(parkingWindow);
-                if (disposed) {
-                    controller.Close();
-                    controller = null;
+                var created = await environment.CreateCoreWebView2ControllerAsync(parkingWindow);
+                if (disposed || id != creationId) {
+                    // the view was disposed, or its browser process ended and another creation replaced this one: what this one created is not wanted
+                    created.Close();
                     return;
                 }
 
+                controller = created;
                 NativeTrace.Write("the WebView2 controller was created");
                 core = controller.CoreWebView2;
                 await InitializeAsync();
-                if (disposed) {
+                if (disposed || id != creationId) {
                     return;
                 }
 
@@ -236,6 +245,11 @@ namespace WebViewControl.Native.Win {
                 NativeTrace.Write("the web view is initialized");
                 owner.OnBrowserInitialized();
             } catch (Exception e) {
+                if (id != creationId && !disposed) {
+                    // replaced by another creation (the browser process ended meanwhile, which released what this one was using): not a failure
+                    NativeTrace.Write("the creation of the web view was replaced by another one: " + e.Message);
+                    return;
+                }
                 NativeTrace.Write("creating the web view failed: " + e);
                 isInitialized = false;
                 if (!disposed) {
@@ -495,6 +509,12 @@ namespace WebViewControl.Native.Win {
                 core.AddWebResourceRequestedFilter(scheme + "://*", CoreWebView2WebResourceContext.All);
             }
 
+            // the requests to the web are offered to the application too (BeforeResourceLoad), which can serve them (unpublished images, for example);
+            // the ones it does not serve go to the network
+            foreach (var scheme in ExternalSchemes) {
+                core.AddWebResourceRequestedFilter(scheme + "://*", CoreWebView2WebResourceContext.All);
+            }
+
             core.WebResourceRequested += OnWebResourceRequested;
             core.NavigationStarting += OnNavigationStarting;
             core.FrameNavigationStarting += OnFrameNavigationStarting;
@@ -665,11 +685,18 @@ namespace WebViewControl.Native.Win {
             core.Navigate(url);
         }
 
+        private static bool IsBlankAddress(string address) => string.IsNullOrEmpty(address) || address == UrlHelper.AboutBlankUrl;
+
         public void Reload(bool ignoreCache) {
             if (core == null) {
                 // while the web view is created again after its browser process ended, the page it was showing is loaded once it is created
                 // (once, however many reloads are asked). Before the first creation there is nothing to reload.
                 isReloadPending = addressOfEndedBrowser != null;
+                return;
+            }
+            if (addressOfEndedBrowser != null && IsBlankAddress(core.Source) && Uri.TryCreate(addressOfEndedBrowser, UriKind.Absolute, out _)) {
+                // the web view is created again but its page is not (yet) loaded: reloading the blank page would show nothing
+                core.Navigate(addressOfEndedBrowser);
                 return;
             }
             if (ignoreCache) {
@@ -885,17 +912,19 @@ namespace WebViewControl.Native.Win {
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
                 var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
                              e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
-                var details = DescribeProcessFailure(e);
                 var restart = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed;
                 if (restart) {
                     // the controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout,
                     // the parent window of a tab switch) throws, so they are released and created again in a new browser process. Before the
                     // application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
                     isInitialized = false;
+                    creationId++; // a creation in progress is over: the one that restarts is the current one
                     Guard(RememberPageOfEndedBrowser);
                     Guard(ReleaseController);
                     isCreating = false;
                 }
+                // after the page is remembered: the web view of a browser process that ended is released, and cannot tell its page anymore
+                var details = DescribeProcessFailure(e, restart ? addressOfEndedBrowser : null);
                 Guard(() => owner.OnProcessTerminated(reason, details));
                 if (restart && !disposed) {
                     RestartAfterBrowserProcessExit();
@@ -911,8 +940,8 @@ namespace WebViewControl.Native.Win {
         private const int MaxBrowserProcessRestarts = 3;
         private static readonly TimeSpan BrowserProcessRestartsWindow = TimeSpan.FromMinutes(1);
 
-        private int browserProcessRestarts;
-        private DateTime lastBrowserProcessRestart;
+        // when the last restarts happened
+        private readonly Queue<DateTime> browserProcessRestarts = new Queue<DateTime>();
 
         /// <summary>
         /// Creates the web view again, in a new browser process, so that the view works again without waiting for its host to be attached again:
@@ -920,22 +949,22 @@ namespace WebViewControl.Native.Win {
         /// </summary>
         private void RestartAfterBrowserProcessExit() {
             var now = DateTime.UtcNow;
-            if (now - lastBrowserProcessRestart > BrowserProcessRestartsWindow) {
-                browserProcessRestarts = 0;
+            while (browserProcessRestarts.Count > 0 && now - browserProcessRestarts.Peek() > BrowserProcessRestartsWindow) {
+                browserProcessRestarts.Dequeue();
             }
 
-            if (browserProcessRestarts >= MaxBrowserProcessRestarts) {
-                var error = new InvalidOperationException($"The WebView2 browser process ended {browserProcessRestarts + 1} times in less than " +
+            if (browserProcessRestarts.Count >= MaxBrowserProcessRestarts) {
+                var error = new InvalidOperationException($"The WebView2 browser process ended {browserProcessRestarts.Count + 1} times in less than " +
                                                           $"{BrowserProcessRestartsWindow.TotalSeconds:0} seconds: the web view is not created again. {GetRuntimeVersion()}.");
                 NativeTrace.Write(error.Message);
                 ForgetPageOfEndedBrowser();
+                ReportError(error);
                 Guard(() => owner.OnBrowserCreationFailed(error));
                 return;
             }
 
-            browserProcessRestarts++;
-            lastBrowserProcessRestart = now;
-            NativeTrace.Write($"the browser process ended, creating the web view again (restart {browserProcessRestarts} of {MaxBrowserProcessRestarts})");
+            browserProcessRestarts.Enqueue(now);
+            NativeTrace.Write($"the browser process ended, creating the web view again (restart {browserProcessRestarts.Count} of {MaxBrowserProcessRestarts} within the last {BrowserProcessRestartsWindow.TotalSeconds:0} seconds)");
             // not from within the event of the web view that is gone
             UIThread.Post(() => {
                 if (!disposed) {
@@ -980,7 +1009,8 @@ namespace WebViewControl.Native.Win {
             isReloadPending = false;
         }
 
-        private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e) {
+        /// <param name="pageOfEndedBrowser">The page of a web view that is already released, whose origin goes with the details (null when the application reads it from the web view).</param>
+        private string DescribeProcessFailure(CoreWebView2ProcessFailedEventArgs e, string pageOfEndedBrowser) {
             var details = new StringBuilder($"kind {e.ProcessFailedKind}, reason {e.Reason}, exit code {e.ExitCode} (0x{e.ExitCode:X8})");
             try {
                 if (!string.IsNullOrEmpty(e.ProcessDescription)) {
@@ -991,14 +1021,12 @@ namespace WebViewControl.Native.Win {
                 var frames = e.FrameInfosForFailedProcess;
                 if (frames != null && frames.Count > 0) {
                     details.Append(", frames [");
-                    details.Append(string.Join("; ", frames.Take(5).Select(frame => string.IsNullOrEmpty(frame.Name) ? frame.Source : frame.Name + " " + frame.Source)));
+                    details.Append(string.Join("; ", frames.Take(5).Select(frame => (string.IsNullOrEmpty(frame.Name) ? "" : frame.Name + " ") + UrlHelper.GetOriginToReport(frame.Source))));
                     details.Append(frames.Count > 5 ? $"; ... {frames.Count - 5} more]" : "]");
                 }
 
-                // the browser writes the crash dumps there (Crashpad), when it collects them
-                var userDataFolder = core?.Environment?.UserDataFolder;
-                if (!string.IsNullOrEmpty(userDataFolder)) {
-                    details.Append($", crash reports in '{Path.Combine(userDataFolder, "EBWebView", "Crashpad", "reports")}'");
+                if (!string.IsNullOrEmpty(pageOfEndedBrowser)) {
+                    details.Append($", page origin '{UrlHelper.GetOriginToReport(pageOfEndedBrowser)}'");
                 }
             } catch (Exception describeException) {
                 // the core can be gone already: what was collected is enough
@@ -1036,7 +1064,8 @@ namespace WebViewControl.Native.Win {
                 var handled = owner.OnJavascriptDialog(kind, e.Message, e.DefaultText, Finish);
 
                 if (!handled) {
-                    Finish(false, null); // dismissed
+                    // dismissed, except the confirmation of leaving the page: declining it would keep the page, silently cancelling the navigation of the application
+                    Finish(e.Kind == CoreWebView2ScriptDialogKind.Beforeunload, null);
                 }
             }, () => Finish(false, null)); // the handler of the owner failed: dismiss it
         }
@@ -1103,7 +1132,7 @@ namespace WebViewControl.Native.Win {
 
                 NativeTrace.Write($"resource requested: {method} {url}");
 
-                if (method.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase)) {
+                if (method.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase) && !IsExternalUrl(url)) {
                     // cors preflight, there is nothing to ask the owner
                     resourceRequest.Complete(new ResourceResponse { StatusCode = 204 });
                     return;
@@ -1115,6 +1144,10 @@ namespace WebViewControl.Native.Win {
 
         internal void SendResponse(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, ResourceResponse response, byte[] content, string requestOrigin) {
             try {
+                if (response == null && IsExternalUrl(url)) {
+                    return; // not served by the application: the browser loads it from the network
+                }
+
                 var status = response?.StatusCode ?? 404;
                 var headers = NativeResponseHeaders.Build(response, status, content.Length, requestOrigin);
 
@@ -1189,6 +1222,7 @@ namespace WebViewControl.Native.Win {
             core = null;
             var closed = controller;
             controller = null;
+            isLoading = false; // the navigation in progress ended with the web view
 
             if (released != null) {
                 try {

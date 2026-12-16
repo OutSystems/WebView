@@ -70,15 +70,15 @@ namespace WebViewControl {
                     return;
                 }
 
-                // the reason goes with the url: it is what the loader shows the user, so a resource never fails without saying why
+                // the reason is traced and goes with the exception when nobody handles the failure; the event gets the url alone, as applications compare and show it
                 var reason = ResourcesManager.DescribeMissingResource(urlWithoutQuery.Uri);
                 NativeTrace.Write($"embedded resource not found: {url}: {reason}");
 
                 var resourceLoadFailed = ResourceLoadFailed;
                 if (resourceLoadFailed != null) {
-                    resourceLoadFailed($"{url} ({reason})");
+                    resourceLoadFailed(url.ToString());
                 } else {
-                    ForwardUnhandledAsyncException(new InvalidOperationException("Resource not found: " + url));
+                    ForwardUnhandledAsyncException(new InvalidOperationException($"Resource not found: {url} ({reason})"));
                 }
             } else {
                 TriggerBeforeResourceLoadEvent();

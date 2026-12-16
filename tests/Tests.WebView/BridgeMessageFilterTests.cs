@@ -109,12 +109,12 @@ namespace Tests.WebView {
             Assert.AreEqual(expected, BridgeMessageFilter.ShouldBridge(message, source, "https://app.test/page", ApplicationSchemes));
         }
 
-        [TestCase(Call, "about:blank", true)]
+        [TestCase(Call, "about:blank", false)]
         [TestCase(Call, "about:srcdoc", false)]
         [TestCase(Call, "data:text/html,<p>frame</p>", false)]
         [TestCase(Call, "https://evil.test/page", false)]
         [TestCase(FileDrag, "data:text/html,<p>frame</p>", false)]
-        [Test(Description = "When the top document has no host (about:blank, data:) only that very document is bridged: a frame inside it, with an address of the same kind, is not")]
+        [Test(Description = "A document without an origin of its own (about:blank, data:) is never bridged, not even when its address is the one of the top document: a frame of a third party page can have the very same address")]
         public void FramesInADocumentWithoutAHostAreNotBridged(string message, string source, bool expected) {
             Assert.AreEqual(expected, BridgeMessageFilter.ShouldBridge(message, source, "about:blank", ApplicationSchemes));
         }
