@@ -14,13 +14,18 @@ namespace WebViewControl.Native {
         public const int MaxDraggedFiles = 10000;
 
         /// <summary>
-        /// Whether two addresses have the same origin (scheme, host and port).
+        /// Whether two addresses have the same origin (scheme, host and port). The addresses that have no host (data:, about:, file:...)
+        /// have no origin to compare: each document is its own (the content of a data: address is the page, and a frame inside a page can have
+        /// another one), so they are the same only when they are the very same address.
         /// </summary>
         public static bool IsSameOrigin(string source, string reference) {
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(reference)) {
                 return string.Equals(source, reference, StringComparison.Ordinal);
             }
             if (Uri.TryCreate(source, UriKind.Absolute, out var from) && Uri.TryCreate(reference, UriKind.Absolute, out var other)) {
+                if (string.IsNullOrEmpty(from.Host) || string.IsNullOrEmpty(other.Host)) {
+                    return string.Equals(source, reference, StringComparison.Ordinal);
+                }
                 return string.Equals(from.Scheme, other.Scheme, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(from.Host, other.Host, StringComparison.OrdinalIgnoreCase)
                     && from.Port == other.Port;

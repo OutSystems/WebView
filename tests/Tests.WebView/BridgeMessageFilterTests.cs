@@ -15,6 +15,11 @@ namespace Tests.WebView {
         [TestCase("https://app.test:8443/page", "https://app.test/page", false)]
         [TestCase("embedded://webview/a.html", "embedded://webview/b.html", true)]
         [TestCase("", "", true)]
+        [TestCase("about:blank", "about:blank", true)]
+        [TestCase("about:blank", "about:srcdoc", false)]
+        [TestCase("data:text/html,<p>a</p>", "data:text/html,<p>a</p>", true)]
+        [TestCase("data:text/html,<p>a</p>", "data:text/html,<p>b</p>", false)]
+        [TestCase("file:///a/index.html", "file:///b/index.html", false)]
         [TestCase(null, "https://app.test/", false)]
         [TestCase("https://app.test/", null, false)]
         [Test(Description = "Two addresses are the same origin when scheme, host and port match")]
@@ -102,6 +107,16 @@ namespace Tests.WebView {
         [Test(Description = "Only the documents of the origin of the top document are bridged, the other frames can only report the drag of files, if they are trusted")]
         public void MessagesAreBridgedOnlyFromTrustedFrames(string message, string source, bool expected) {
             Assert.AreEqual(expected, BridgeMessageFilter.ShouldBridge(message, source, "https://app.test/page", ApplicationSchemes));
+        }
+
+        [TestCase(Call, "about:blank", true)]
+        [TestCase(Call, "about:srcdoc", false)]
+        [TestCase(Call, "data:text/html,<p>frame</p>", false)]
+        [TestCase(Call, "https://evil.test/page", false)]
+        [TestCase(FileDrag, "data:text/html,<p>frame</p>", false)]
+        [Test(Description = "When the top document has no host (about:blank, data:) only that very document is bridged: a frame inside it, with an address of the same kind, is not")]
+        public void FramesInADocumentWithoutAHostAreNotBridged(string message, string source, bool expected) {
+            Assert.AreEqual(expected, BridgeMessageFilter.ShouldBridge(message, source, "about:blank", ApplicationSchemes));
         }
 
         [TestCase("{\"count\":3}", true, 3)]

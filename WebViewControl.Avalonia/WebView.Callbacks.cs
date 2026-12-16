@@ -250,7 +250,7 @@ namespace WebViewControl {
             FailQueuedScripts(new JavascriptException("ContextReleased", "The process of the page ended before the script was run"));
 
             var crashCount = Interlocked.Increment(ref processTerminationCount);
-            var message = $"WebView render process terminated ({reason}; {details}; page '{browser.Address}'; {NativeRuntimeVersion}; termination {crashCount} of this view)";
+            var message = $"WebView render process terminated ({reason}; {details}; page origin '{UrlHelper.GetOriginToReport(browser.Address)}'; {NativeRuntimeVersion}; termination {crashCount} of this view)";
             Exception exception;
             switch (reason) {
                 case ProcessTerminationReason.Killed:
