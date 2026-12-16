@@ -657,7 +657,11 @@ namespace WebViewControl.Native.Win {
             if (!Uri.TryCreate(url, UriKind.Absolute, out _)) {
                 throw new ArgumentException($"Invalid url: {url}", nameof(url));
             }
-            ForgetPageOfEndedBrowser(); // the application loads another page: it is the one to show again
+            if (addressOfEndedBrowser != null) {
+                // the web view was created again and the application loads another page: if the browser process ends again before a page commits,
+                // this is the page to show again (the one it replaces is not wanted anymore)
+                addressOfEndedBrowser = url;
+            }
             core.Navigate(url);
         }
 

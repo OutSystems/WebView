@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using WebViewControl;
@@ -270,8 +269,8 @@ namespace Tests.WebView {
             IgnoreUnlessWebView2();
             await Run(async () => {
                 await Load("<html><body>before</body></html>");
-                await EndBrowserProcess(onTermination: () => TargetView.LoadHtml("<html><body>after</body></html>"));
-                Assert.AreEqual("after", await WaitForPageText("return document.body.textContent", "after"));
+                await EndBrowserProcess(onTermination: _ => TargetView.LoadHtml("<html><body>after</body></html>"));
+                Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
             });
         }
 
@@ -282,7 +281,7 @@ namespace Tests.WebView {
                 await LoadEmbeddedPage();
 
                 // reloads asked while the web view is created again are done once
-                await EndBrowserProcess(onTermination: () => {
+                await EndBrowserProcess(onTermination: _ => {
                     TargetView.Reload();
                     TargetView.Reload();
                 });
@@ -297,12 +296,35 @@ namespace Tests.WebView {
                 await LoadEmbeddedPage();
 
                 // the new web view is killed as soon as it is initialized: the page that was reloaded has not committed yet, its address is blank
-                await EndBrowserProcess(onTermination: () => TargetView.Reload(), terminations: 2);
+                await EndBrowserProcess(onTermination: _ => TargetView.Reload(), terminations: 2);
                 Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
             });
         }
 
+        [Test(Description = "WebView2: the page that the application loads after the browser process ended is the one loaded again when the process ends before it commits")]
+        public async Task ReloadAfterTheBrowserProcessEndedBeforeThePageLoadedAfterItCommittedLoadsThatPage() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await Load("<html><body>before</body></html>");
+
+                // the first termination loads another page, which does not commit before the new web view is killed: the second one reloads it
+                await EndBrowserProcess(
+                    onTermination: termination => {
+                        if (termination == 1) {
+                            TargetView.LoadHtml("<html><body>after</body></html>");
+                        } else {
+                            TargetView.Reload();
+                        }
+                    },
+                    terminations: 2);
+                Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+            });
+        }
+
         private const string EmbeddedPageTextScript = "return document.documentElement.innerText";
+
+        // the document of the page may not have a body yet
+        private const string BodyTextScript = "return document.body ? document.body.textContent : ''";
 
         private async Task LoadEmbeddedPage() {
             var loaded = WaitForNavigation();
@@ -312,40 +334,65 @@ namespace Tests.WebView {
 
         /// <summary>
         /// Ends the browser process of the view <paramref name="terminations"/> times (the web view created after each one is ended as soon as it is
-        /// initialized, but the last) and waits for the last new web view to be initialized. <paramref name="onTermination"/> runs in the handler of each
-        /// termination, as the application would react to it, while the web view of the ended process is dead.
+        /// initialized, but the last) and waits for the last new web view to be initialized and to load a page. <paramref name="onTermination"/> runs
+        /// in the handler of each termination (with its number, from 1), as the application would react to it, while the web view of the ended process is dead.
         /// </summary>
-        private async Task EndBrowserProcess(Action onTermination, int terminations = 1) {
-            var processId = ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId;
+        private async Task EndBrowserProcess(Action<int> onTermination, int terminations = 1) {
+            var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+            var processId = browser.BrowserProcessId;
             Assert.AreNotEqual(0u, processId);
 
-            var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lastInitialized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lastNavigated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var initializations = 0;
             var reportedTerminations = 0;
+            var addressesWhenKilledAgain = new System.Collections.Generic.List<string>();
+
+            // both run in the UI thread, and the navigation of a web view is reported after its initialization
             void OnInitialized() {
                 if (++initializations < terminations) {
-                    System.Diagnostics.Process.GetProcessById((int) ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId).Kill();
+                    addressesWhenKilledAgain.Add(browser.Address);
+                    System.Diagnostics.Process.GetProcessById((int) browser.BrowserProcessId).Kill();
                 } else {
-                    finished.TrySetResult(true);
+                    lastInitialized.TrySetResult(true);
+                }
+            }
+            void OnNavigated(string url, string frameName) {
+                if (initializations >= terminations && url != UrlHelper.AboutBlankUrl) {
+                    lastNavigated.TrySetResult(true);
                 }
             }
             TargetView.WebViewInitialized += OnInitialized;
+            TargetView.Navigated += OnNavigated;
 
             await WithUnhandledExceptionHandling(async () => {
                 System.Diagnostics.Process.GetProcessById((int) processId).Kill();
-                await finished.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                await WaitFor(lastInitialized.Task, "The web view was not initialized again");
+                await WaitFor(lastNavigated.Task, "The page of the new web view was not loaded (Navigated was not raised)");
             },
             e => {
                 if (e is RenderProcessCrashedException || e is RenderProcessKilledException) {
-                    reportedTerminations++;
-                    onTermination();
+                    onTermination(++reportedTerminations);
                 }
                 return true;
             });
             TargetView.WebViewInitialized -= OnInitialized;
+            TargetView.Navigated -= OnNavigated;
 
             Assert.AreEqual(terminations, reportedTerminations, "Every termination of the browser process should be reported");
-            Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser).BrowserProcessId);
+            Assert.AreNotEqual(processId, browser.BrowserProcessId);
+            // the case of a web view that ends before its page commits is only tested when it was killed before that
+            foreach (var address in addressesWhenKilledAgain) {
+                Assert.That(address, Is.Null.Or.Empty.Or.EqualTo(UrlHelper.AboutBlankUrl), "The web view should have been killed before the page it was loading committed");
+            }
+        }
+
+        private static async Task WaitFor(Task task, string timeoutMessage) {
+            try {
+                await task.WaitAsync(TimeSpan.FromSeconds(30));
+            } catch (TimeoutException) {
+                Assert.Fail($"{timeoutMessage} in 30 seconds");
+            }
         }
 
         /// <summary>
