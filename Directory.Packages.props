@@ -22,17 +22,14 @@
         <PackageVersion Include="Avalonia.Themes.Simple" Version="$(AvaloniaVersion)" />
         <PackageVersion Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
 
-        <PackageVersion Include="CefGlue.Avalonia" Version="$(CefGlueVersion)" />
-        <PackageVersion Include="CefGlue.WPF" Version="$(CefGlueVersion)" />
-
-        <PackageVersion Include="CefGlue.Avalonia.ARM64" Version="$(CefGlueVersion)" />
-        <PackageVersion Include="CefGlue.WPF.ARM64" Version="$(CefGlueVersion)" />
+        <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
 
         <PackageVersion Include="Microsoft.CSharp" Version="4.5.0" />
         <PackageVersion Include="System.Runtime.Loader" Version="4.3.0" />
         <PackageVersion Include="Dotnet.Bundle" Version="0.9.13" />
 
         <PackageVersion Include="nunit" Version="3.13.0" />
+        <PackageVersion Include="NUnitLite" Version="3.13.0" />
         <PackageVersion Include="NUnit3TestAdapter" Version="3.17.0" />
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="16.8.3" />
     </ItemGroup>

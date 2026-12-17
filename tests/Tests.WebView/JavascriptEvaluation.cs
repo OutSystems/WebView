@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using WebViewControl;
 using JavascriptException = WebViewControl.WebView.JavascriptException;
 
 namespace Tests.WebView {
@@ -71,8 +72,11 @@ namespace Tests.WebView {
                 Assert.AreEqual("Error: ups", exception.Message);
                 var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                 Assert.Greater(stack.Length, 2);
-                StringAssert.StartsWith("   at bar in about", stack.ElementAt(0));
-                StringAssert.StartsWith("   at foo in about", stack.ElementAt(1));
+                // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the
+                // function name, the V8 of WebView2 does
+                var location = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line \d+" : @"( in (embedded|custom|local)://\S+:line \d+)?";
+                StringAssert.IsMatch(@"^   at bar" + location, stack.ElementAt(0));
+                StringAssert.IsMatch(@"^   at foo" + location, stack.ElementAt(1));
             });
         }
 
@@ -109,6 +113,317 @@ namespace Tests.WebView {
                     async() => await TargetView.EvaluateScript<int>("var start = new Date().getTime(); while((new Date().getTime() - start) < 150);", timeout: TimeSpan.FromMilliseconds(50)));
                 StringAssert.Contains("Timeout", exception.Message);
             });
+        }
+
+        [Test(Description = "A script that does not parse fails its own call and does not take the scripts sent with it down")]
+        public async Task SyntaxErrorFailsOnlyItsOwnEvaluation() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.syntaxNeighbour = 1;");
+                var broken = TargetView.EvaluateScript<int>("return (", timeout: TimeSpan.FromSeconds(5));
+                var healthy = TargetView.EvaluateScript<int>("return window.syntaxNeighbour + 1", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(2, await healthy);
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await broken);
+                // it must be the reason, not the timeout that would also end the wait
+                StringAssert.DoesNotContain("Timeout", exception.Message);
+            });
+        }
+
+        [Test(Description = "Scripts run in the order they were queued, whatever their kind")]
+        public async Task ScriptsRunInQueueOrder() {
+            await Run(async () => {
+                TargetView.ExecuteScript("window.queueOrder = 1;");
+                var before = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+                TargetView.ExecuteScript("window.queueOrder = 2;");
+                var after = TargetView.EvaluateScript<int>("return window.queueOrder", timeout: TimeSpan.FromSeconds(5));
+
+                Assert.AreEqual(1, await before, "the evaluation queued before the change must not see it");
+                Assert.AreEqual(2, await after);
+            });
+        }
+
+        [Test(Description = "The scripts that wait for a web view that could not be created fail with the reason")]
+        public async Task ScriptsFailWhenTheWebViewCannotBeCreated() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var evaluation = view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30));
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await evaluation);
+                Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A script that comes after the creation of the web view failed fails at once with the reason, instead of waiting for the timeout")]
+        public async Task ScriptsAfterACreationFailureFailAtOnce() {
+            await Run(async () => {
+                using var view = new WebViewControl.WebView();
+                var reason = new InvalidOperationException("creation failed for the test");
+
+                ((WebViewControl.Native.INativeBrowserOwner) view).OnBrowserCreationFailed(reason);
+
+                var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await view.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30)));
+                Assert.AreSame(reason, exception);
+            });
+        }
+
+        [Test(Description = "A message of the page that is not what the bridge posts is dropped, without raising an error in the application")]
+        public async Task MalformedBridgeMessagesAreDropped() {
+            var raised = new System.Collections.Generic.List<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                    foreach (var message in new[] { "hello", "1", "[]", "null", "{\"t\":\"call\"}", "{\"t\":\"call\",\"id\":\"x\"}", "{\"t\":\"bind\"}", "{\"t\":\"res\"}", "{\"t\":5}" }) {
+                        owner.OnScriptMessage(message);
+                    }
+
+                    // what the bridge posts keeps working
+                    Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1"));
+                    Assert.IsEmpty(raised);
+                },
+                e => {
+                    raised.Add(e);
+                    return true;
+                });
+            });
+        }
+
+        [Test(Description = "The files that are dropped fill the array that was given when the drag started, and a drop without a drag is ignored")]
+        public async Task DroppedFilesFillTheDraggedPaths() {
+            await Run(async () => {
+                var owner = (WebViewControl.Native.INativeBrowserOwner) TargetView;
+                string[] reported = null;
+                var raised = 0;
+                TargetView.FilesDragging += paths => {
+                    raised++;
+                    reported = paths;
+                };
+
+                owner.OnExternalFilesDropped(new[] { "ignored" }); // no drag before
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":0}");
+                Assert.AreEqual(0, raised);
+
+                owner.OnScriptMessage("{\"t\":\"filedrag\",\"count\":2}");
+                Assert.AreEqual(1, raised);
+                Assert.AreEqual(2, reported.Length);
+
+                owner.OnExternalFilesDropped(new[] { "a", "b" });
+                CollectionAssert.AreEqual(new[] { "a", "b" }, reported);
+            });
+        }
+
+        [Test(Description = "An evaluation that is in flight when the page is replaced fails: a default value would look like a result")]
+        public async Task EvaluationInFlightDuringANavigationFails() {
+            await Run(async () => {
+                var evaluation = TargetView.EvaluateScript<bool>("window.evaluationStarted = true; return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                // the scripts are sent in order: when this one answers, the first one runs in the page and waits there
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("return window.evaluationStarted === true"), "the evaluation did not start");
+
+                await Load("<html><body>another page</body></html>");
+
+                var exception = await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                // it must be the abort of the navigation, not the timeout that would also end the wait
+                StringAssert.StartsWith("ContextReleased", exception.Message);
+            });
+        }
+
+        [Test(Description = "A terminated render process is reported with what is known about it, to be able to understand why it ended")]
+        public async Task RenderProcessTerminationIsReportedWithDetails() {
+            var reported = new TaskCompletionSource<Exception>();
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    ((WebViewControl.Native.INativeBrowserOwner) TargetView).OnProcessTerminated(WebViewControl.Native.ProcessTerminationReason.Crashed, "kind RenderProcessExited, exit code 5");
+
+                    var exception = await reported.Task;
+                    Assert.IsInstanceOf<WebViewControl.RenderProcessCrashedException>(exception);
+                    StringAssert.Contains("kind RenderProcessExited, exit code 5", exception.Message);
+                    StringAssert.Contains("termination 1 of this view", exception.Message);
+                    StringAssert.Contains(WebViewControl.WebView.NativeRuntimeVersion, exception.Message);
+                },
+                e => {
+                    reported.TrySetResult(e);
+                    return true;
+                });
+            });
+        }
+
+        [Test(Description = "A script that was not sent yet when the process of the page ends fails: it was for the page that is gone, it must not run in the next one")]
+        public async Task ScriptQueuedWhenTheProcessEndsFails() {
+            await Run(async () => {
+                await WithUnhandledExceptionHandling(async () => {
+                    var evaluation = TargetView.EvaluateScript<int>("return 1 + 1");
+                    // (the scripts are sent from a call that is posted to the UI thread: this one is still queued)
+                    ((WebViewControl.Native.INativeBrowserOwner) TargetView).OnProcessTerminated(WebViewControl.Native.ProcessTerminationReason.Crashed, "kind RenderProcessExited");
+
+                    var exception = await Assertions.AssertThrows<JavascriptException>(async () => await evaluation);
+                    StringAssert.StartsWith("ContextReleased", exception.Message);
+                },
+                e => true); // the termination itself is reported as an unhandled exception
+            });
+        }
+
+        [Test(Description = "WebView2: a view whose browser process ended is created again in a new one, and loads what the handler of the termination loads")]
+        public async Task BrowserProcessExitCreatesTheViewAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await Load("<html><body>before</body></html>");
+                await EndBrowserProcess(onTermination: _ => TargetView.LoadHtml("<html><body>after</body></html>"));
+                Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+            });
+        }
+
+        [Test(Description = "WebView2: a reload asked by the handler of the termination of the browser process loads the page again in the new web view")]
+        public async Task ReloadAfterBrowserProcessExitLoadsThePageAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await LoadEmbeddedPage();
+
+                // reloads asked while the web view is created again are done once
+                await EndBrowserProcess(onTermination: _ => {
+                    TargetView.Reload();
+                    TargetView.Reload();
+                });
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
+            });
+        }
+
+        [Test(Description = "WebView2: a reload asked after the browser process ended again, before the reloaded page committed, loads the page again and not a blank one")]
+        public async Task ReloadAfterTheBrowserProcessEndedAgainBeforeThePageCommittedLoadsThePageAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await LoadEmbeddedPage();
+
+                // the new web view is killed as soon as it is initialized: the page that was reloaded has not committed yet, its address is blank
+                await EndBrowserProcess(onTermination: _ => TargetView.Reload(), terminations: 2);
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
+            });
+        }
+
+        [Test(Description = "WebView2: the page that the application loads after the browser process ended is the one loaded again when the process ends before it commits")]
+        public async Task ReloadAfterTheBrowserProcessEndedBeforeThePageLoadedAfterItCommittedLoadsThatPage() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await Load("<html><body>before</body></html>");
+
+                // the first termination loads another page, which does not commit before the new web view is killed: the second one reloads it
+                await EndBrowserProcess(
+                    onTermination: termination => {
+                        if (termination == 1) {
+                            TargetView.LoadHtml("<html><body>after</body></html>");
+                        } else {
+                            TargetView.Reload();
+                        }
+                    },
+                    terminations: 2);
+                Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+            });
+        }
+
+        private const string EmbeddedPageTextScript = "return document.documentElement.innerText";
+
+        // the document of the page may not have a body yet
+        private const string BodyTextScript = "return document.body ? document.body.textContent : ''";
+
+        private async Task LoadEmbeddedPage() {
+            var loaded = WaitForNavigation();
+            TargetView.LoadResource(new ResourceUrl(GetType().Assembly, "Resources", "EmbeddedHtml.html"));
+            await loaded;
+        }
+
+        /// <summary>
+        /// Ends the browser process of the view <paramref name="terminations"/> times (the web view created after each one is ended as soon as it is
+        /// initialized, but the last) and waits for the last new web view to be initialized and to load a page. <paramref name="onTermination"/> runs
+        /// in the handler of each termination (with its number, from 1), as the application would react to it, while the web view of the ended process is dead.
+        /// </summary>
+        private async Task EndBrowserProcess(Action<int> onTermination, int terminations = 1) {
+            var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+            var processId = browser.BrowserProcessId;
+            Assert.AreNotEqual(0u, processId);
+
+            var lastInitialized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lastNavigated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var initializations = 0;
+            var reportedTerminations = 0;
+            var addressesWhenKilledAgain = new System.Collections.Generic.List<string>();
+
+            // both run in the UI thread, and the navigation of a web view is reported after its initialization
+            void OnInitialized() {
+                if (++initializations < terminations) {
+                    addressesWhenKilledAgain.Add(browser.Address);
+                    System.Diagnostics.Process.GetProcessById((int) browser.BrowserProcessId).Kill();
+                } else {
+                    lastInitialized.TrySetResult(true);
+                }
+            }
+            void OnNavigated(string url, string frameName) {
+                if (initializations >= terminations && url != UrlHelper.AboutBlankUrl) {
+                    lastNavigated.TrySetResult(true);
+                }
+            }
+            TargetView.WebViewInitialized += OnInitialized;
+            TargetView.Navigated += OnNavigated;
+
+            await WithUnhandledExceptionHandling(async () => {
+                System.Diagnostics.Process.GetProcessById((int) processId).Kill();
+                await WaitFor(lastInitialized.Task, "The web view was not initialized again");
+                await WaitFor(lastNavigated.Task, "The page of the new web view was not loaded (Navigated was not raised)");
+            },
+            e => {
+                if (e is RenderProcessCrashedException || e is RenderProcessKilledException) {
+                    onTermination(++reportedTerminations);
+                }
+                return true;
+            });
+            TargetView.WebViewInitialized -= OnInitialized;
+            TargetView.Navigated -= OnNavigated;
+
+            Assert.AreEqual(terminations, reportedTerminations, "Every termination of the browser process should be reported");
+            Assert.AreNotEqual(processId, browser.BrowserProcessId);
+            // the case of a web view that ends before its page commits is only tested when it was killed before that
+            foreach (var address in addressesWhenKilledAgain) {
+                Assert.That(address, Is.Null.Or.Empty.Or.EqualTo(UrlHelper.AboutBlankUrl), "The web view should have been killed before the page it was loading committed");
+            }
+        }
+
+        private static async Task WaitFor(Task task, string timeoutMessage) {
+            try {
+                await task.WaitAsync(TimeSpan.FromSeconds(30));
+            } catch (TimeoutException) {
+                Assert.Fail($"{timeoutMessage} in 30 seconds");
+            }
+        }
+
+        /// <summary>
+        /// The text the script returns once the page shows it: the new web view loads its page after it is initialized.
+        /// </summary>
+        private async Task<string> WaitForPageText(string script, string expected) {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var text = await TargetView.EvaluateScript<string>(script);
+            while (text != expected && DateTime.UtcNow < deadline) {
+                await Task.Delay(100);
+                text = await TargetView.EvaluateScript<string>(script);
+            }
+            return text;
+        }
+
+        private static void IgnoreUnlessWebView2() {
+            if (!OperatingSystem.IsWindows()) {
+                Assert.Ignore("WebView2 only: WKWebView has no browser process of its own");
+            }
+        }
+
+        private Task WaitForNavigation() {
+            var navigated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnNavigated(string url, string frameName) {
+                if (url != UrlHelper.AboutBlankUrl) {
+                    TargetView.Navigated -= OnNavigated;
+                    navigated.TrySetResult(true);
+                }
+            }
+            TargetView.Navigated += OnNavigated;
+            return navigated.Task;
         }
 
         [Test(Description = "Evaluation of null returns empty array when result is array type")]
@@ -161,8 +476,11 @@ namespace Tests.WebView {
 
                     var stack = exception.StackTrace.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
                     Assert.AreEqual(2, stack.Length);
-                    StringAssert.StartsWith("   at foo in about:blank:line 1", stack.ElementAt(0), "Found " + stack.ElementAt(0));
-                    StringAssert.StartsWith("   at <anonymous> in about:blank:line 1", stack.ElementAt(1), "Found " + stack.ElementAt(1));
+                    // the html is served from the local scheme of the web view; WebKit gives no location to the frames of evaluated code, only the function name
+                    var fooLocation = OperatingSystem.IsWindows() ? @" in (embedded|custom|local)://\S+:line 1" : @"( in (embedded|custom|local)://\S+:line 1)?";
+                    StringAssert.IsMatch(@"^   at foo" + fooLocation, stack.ElementAt(0), "Found " + stack.ElementAt(0));
+                    // the anonymous callback is named by the engine: <anonymous> by WebKit, eval by the V8 of WebView2 (the code comes from an evaluation)
+                    StringAssert.IsMatch(@"^   at (<anonymous>|eval)( in (embedded|custom|local)://\S+:line 1)?", stack.ElementAt(1), "Found " + stack.ElementAt(1));
                 },
                 e => {
                     taskCompletionSource.SetResult(e);
