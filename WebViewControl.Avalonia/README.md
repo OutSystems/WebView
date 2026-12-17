@@ -48,7 +48,7 @@ Things that behave differently or are not available (yet):
   The synchronous waits of the libraries built on this control (`ExecutionEngine.EvaluateMethod<T>`, generated for methods returning values) go through
   `WebView.WaitForResult`, which runs a nested application event loop while waiting: everything else (input, timers, other commands) is processed meanwhile,
   so prefer the async variants. A wait whose view is disposed meanwhile throws `ObjectDisposedException`.
-* `ExternalResourceRequested`: `http(s)` requests cannot be intercepted by WKWebView, so it never fires.
+* `BeforeResourceLoad` is not raised for `http(s)` requests: they cannot be intercepted by WKWebView (so ReactView's `ExternalResourceRequested` never fires).
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
 * `IsSecurityDisabled` turns off the same origin policy for the whole view (`--disable-web-security` with WebView2, its own browser process; WebKit's
   equivalent on macOS): cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. The CefGlue based control did
@@ -114,7 +114,7 @@ Written for WebView2, not yet run on Windows.
 * In WPF all the web views have to be created in the same UI thread (a view created in another one is refused).
 * Views are created before being hosted: until the host has a size they are kept in an invisible, off-screen window so the page still renders.
 * `CloseDeveloperTools()` does nothing (WebView2 cannot close its DevTools window); F12 and `ShowDeveloperTools()` open it.
-* Unlike WebKit, Chromium delivers requests for `http(s)` normally; `ExternalResourceRequested` is still not raised.
+* Unlike WebKit, WebView2 offers the requests for `http(s)` to `BeforeResourceLoad`; the ones the application does not serve go to the network.
 * Basic authentication challenges cannot be told apart from proxy ones (`isProxy` is always false); wrong credentials are not retried.
 
 ## WPF

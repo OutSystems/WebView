@@ -130,6 +130,61 @@ namespace Tests.WebView {
             });
         }
 
+        [Test(Description = "A redirect to an http url that cannot be reached is a failed resource (502), not an unhandled exception")]
+        public async Task RequestRedirectToHttpThatCannotBeReached() {
+            if (OperatingSystem.IsWindows()) {
+                Assert.Ignore("WebView2 follows the redirect itself: the failure is the one of the page");
+            }
+            string closedUrl;
+            using (var server = new LocalHttpServer(200, "")) {
+                closedUrl = server.Url; // the port is free again when the server is disposed
+            }
+            await Run(async () => {
+                TargetView.BeforeResourceLoad += (resourceHandler) => {
+                    if (new Uri(resourceHandler.Url).AbsolutePath.TrimStart('/') == ResourceJs) {
+                        resourceHandler.Redirect(closedUrl);
+                    }
+                };
+                await Load("<html><body></body></html>");
+
+                var status = await TargetView.EvaluateScript<int>($"return fetch('{ResourceJs}').then(function (r) {{ return r.status; }})");
+
+                Assert.AreEqual(502, status);
+            });
+        }
+
+        [Test(Description = "A request to the web that the application serves in BeforeResourceLoad gets that content")]
+        public async Task HttpRequestServedByTheApplication() {
+            if (!OperatingSystem.IsWindows()) {
+                Assert.Ignore("WKWebView cannot intercept http(s) requests");
+            }
+            using var server = new LocalHttpServer(200, "window.from = 'network';");
+            await Run(async () => {
+                TargetView.BeforeResourceLoad += (resourceHandler) => {
+                    if (resourceHandler.Url.StartsWith(server.Url, StringComparison.OrdinalIgnoreCase)) {
+                        resourceHandler.RespondWith(ToStream("window.from = 'application';"), "js");
+                    }
+                };
+                await Load($"<html><script src='{server.Url}'></script><body></body></html>");
+
+                Assert.AreEqual("application", await TargetView.EvaluateScript<string>("return window.from"));
+            });
+        }
+
+        [Test(Description = "A request to the web that the application does not serve goes to the network")]
+        public async Task HttpRequestNotServedByTheApplicationGoesToTheNetwork() {
+            if (!OperatingSystem.IsWindows()) {
+                Assert.Ignore("WKWebView cannot intercept http(s) requests (they always go to the network)");
+            }
+            using var server = new LocalHttpServer(200, "window.from = 'network';");
+            await Run(async () => {
+                TargetView.BeforeResourceLoad += _ => { }; // looks at it, serves nothing
+                await Load($"<html><script src='{server.Url}'></script><body></body></html>");
+
+                Assert.AreEqual("network", await TargetView.EvaluateScript<string>("return window.from"));
+            });
+        }
+
         // answers every request with the same status and content, on a free port of localhost
         private sealed class LocalHttpServer : IDisposable {
 

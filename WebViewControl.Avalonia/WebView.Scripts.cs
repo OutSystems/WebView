@@ -835,7 +835,7 @@ namespace WebViewControl {
                     ThrowDisposedWhileWaiting();
                 }
 
-                if (stopwatch.Elapsed > timeout) {
+                if (!task.IsCompleted && stopwatch.Elapsed > timeout) {
                     throw new JavascriptException("Timeout", $"More than {timeout.TotalMilliseconds}ms elapsed waiting for a script evaluation");
                 }
             }

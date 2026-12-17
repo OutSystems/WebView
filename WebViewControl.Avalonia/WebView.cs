@@ -222,18 +222,21 @@ namespace WebViewControl {
 
         internal bool IsDisposing => isDisposing;
 
+        private volatile bool allowDeveloperTools;
+
         public bool AllowDeveloperTools {
-            get => ReadInUI(() => browser.AreDeveloperToolsAllowed);
+            get => allowDeveloperTools;
             set {
+                allowDeveloperTools = value;
                 RunInUI(() => browser.AreDeveloperToolsAllowed = value);
                 ApplyDocumentSettings();
             }
         }
 
         private string InternalAddress {
-            get => ReadInUI(() => browser.Address);
+            get => UIThread.CheckAccess() ? browser.Address : cachedAddress;
             set {
-                if (ReadInUI(() => browser.Address) != value) {
+                if (InternalAddress != value) {
                     LoadUrl(value, MainFrameName);
                 }
             }
@@ -241,9 +244,9 @@ namespace WebViewControl {
 
         public EditCommands EditCommands { get; private set; }
 
-        public bool CanGoBack => ReadInUI(() => browser.CanGoBack);
+        public bool CanGoBack => UIThread.CheckAccess() ? browser.CanGoBack : cachedCanGoBack;
 
-        public bool CanGoForward => ReadInUI(() => browser.CanGoForward);
+        public bool CanGoForward => UIThread.CheckAccess() ? browser.CanGoForward : cachedCanGoForward;
 
         public void GoBack() => RunInUI(() => browser.GoBack());
 
@@ -295,7 +298,7 @@ namespace WebViewControl {
 
         public bool IgnoreMissingResources { get; set; }
 
-        public string Title => ReadInUI(() => browser.Title);
+        public string Title => UIThread.CheckAccess() ? browser.Title : cachedTitle;
 
         /// <summary>
         /// When enabled the keyboard events are not delivered to the page.
@@ -311,7 +314,7 @@ namespace WebViewControl {
         private double zoomPercentage = 1;
 
         public double ZoomPercentage {
-            get => browser.IsCreated ? ReadInUI(() => browser.ZoomFactor) : zoomPercentage;
+            get => zoomPercentage; // the zoom is only changed through this property
             set {
                 zoomPercentage = value;
                 ExecuteWhenInitialized(() => browser.ZoomFactor = value);
@@ -321,6 +324,7 @@ namespace WebViewControl {
         public void ShowDeveloperTools() {
             ExecuteWhenInitialized(() => {
                 browser.ShowDeveloperTools();
+                allowDeveloperTools = true; // opening them allows them
                 isDeveloperToolsOpened = true;
             });
         }
@@ -504,32 +508,31 @@ namespace WebViewControl {
         /// </summary>
         partial void ForwardExceptionExtra(ExceptionDispatchInfo exceptionInfo);
 
+        // What the native web view reports about its page, as of the last notification (read in the UI thread): the web view itself can only
+        // be touched in the UI thread, and the other threads (the methods of the registered objects) read these instead of waiting for it.
+        private volatile string cachedAddress;
+        private volatile string cachedTitle;
+        private volatile bool cachedCanGoBack;
+        private volatile bool cachedCanGoForward;
+
+        /// <summary>
+        /// Reads the state of the web view, in the UI thread, after a notification of it.
+        /// </summary>
+        private void RefreshPageState() {
+            try {
+                cachedAddress = browser.Address;
+                cachedTitle = browser.Title;
+                cachedCanGoBack = browser.CanGoBack;
+                cachedCanGoForward = browser.CanGoForward;
+            } catch (Exception e) {
+                // a web view that is gone (its process ended) can throw: the previous values stay
+                NativeTrace.Write("reading the state of the web view failed: " + e.Message);
+            }
+        }
+
         /// <summary>
         /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
         /// </summary>
-        /// <summary>
-        /// Reads a value of the native web view, that only the UI thread can touch: from another thread it waits for the UI thread to read it
-        /// (the default value when it does not answer in time, or when the web view is gone).
-        /// </summary>
-        private static T ReadInUI<T>(Func<T> read) {
-            if (UIThread.CheckAccess()) {
-                return read();
-            }
-
-            var result = default(T);
-            var done = new ManualResetEventSlim(false);
-            UIThread.Post(() => {
-                try {
-                    result = read();
-                } catch (Exception e) {
-                    NativeTrace.Write("reading a value of the web view failed: " + e.Message);
-                } finally {
-                    done.Set();
-                }
-            });
-            return done.Wait(TimeSpan.FromSeconds(10)) ? result : default;
-        }
-
         private static void RunInUI(Action action) {
             if (UIThread.CheckAccess()) {
                 action();

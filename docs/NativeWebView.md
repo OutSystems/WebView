@@ -256,7 +256,7 @@ still attaches the inspector.
 
 * **Windows** uses WebView2, see `WebViewControl.Avalonia/README.md` (WebView2 specifics).
 * **x64 Macs**: the code path differs (`objc_msgSend_stret` for struct returns); it was verified on an x64 Mac.
-* **`ExternalResourceRequested` never fires on macOS** (on Windows the `http(s)` requests are offered to `BeforeResourceLoad`, and go to the network when not served): `http(s)` cannot be intercepted by WKWebView. Anything the application serves for external URLs
+* **`BeforeResourceLoad` is not raised for `http(s)` requests on macOS** (on Windows they are offered to it, and go to the network when not served; the CEF based control raised it for them too): `http(s)` cannot be intercepted by WKWebView, so the ReactView `ExternalResourceRequested`, built on it, never fires there. Anything the application serves for external URLs
   must use a custom scheme. `http(s)` resources still load from the network (see [10.3](#103-https-resources-the-application-served-itself)).
 * **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** to `http(s)` are followed by WebView2 and fetched by the control on macOS ([4.1](#41-resources-embedded-custom-local)).
 * **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.
@@ -303,7 +303,7 @@ Test with the Avalonia version of the application when hosting behaviour matters
 
 ### 9.3 `http(s)` resources the application served itself
 
-`ExternalResourceRequested` served `http(s)` URLs from the application, and that event never fires here, so such URLs go to the network. An application that needs the previous behaviour for content that is
+`BeforeResourceLoad` was raised for `http(s)` URLs (ReactView's `ExternalResourceRequested` serves them from the application), and on macOS it is not raised for them, so such URLs go to the network. An application that needs the previous behaviour for content that is
 not published (for example resources added or changed locally) has to serve it through a custom scheme: a `<base>` with a custom scheme whose **host** identifies the page (root relative URLs such as `/App/x.png`
 replace the whole base path, so the path cannot carry it), answered from `CustomResourceRequested`, falling back to the server for what it does not have. Resource paths are case sensitive with both controls.
 

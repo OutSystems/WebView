@@ -88,6 +88,9 @@ namespace WebViewControl {
 
         private const int MaxRedirects = 10;
 
+        // a redirected resource that does not answer must not keep the page waiting for the default 100 seconds
+        private static readonly TimeSpan RedirectTimeout = TimeSpan.FromSeconds(20);
+
         // One client per certificate policy and proxy credentials: the strict client never trusts an invalid certificate, and the credentials
         // of a view are only given to the proxy for that view's requests. The clients live as long as the process, like the static ones would.
         private static readonly ConcurrentDictionary<(bool IgnoreCertificateErrors, string ProxyUserName, string ProxyPassword), HttpClient> RedirectsHttpClients =
@@ -105,7 +108,7 @@ namespace WebViewControl {
                     // the system proxy, as the web view uses it, with the credentials that the view gives to its proxy
                     handler.DefaultProxyCredentials = new NetworkCredential(k.ProxyUserName, k.ProxyPassword);
                 }
-                return new HttpClient(handler);
+                return new HttpClient(handler) { Timeout = RedirectTimeout };
             });
         }
 
@@ -142,7 +145,15 @@ namespace WebViewControl {
 
                 // The web view does not follow the redirect: the target is fetched here and served in place of the original url (so it has the
                 // origin of the application, and not the cookies of the view).
-                using (var httpResponse = await GetRedirectsHttpClient().GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false)) {
+                HttpResponseMessage httpResponse;
+                try {
+                    httpResponse = await GetRedirectsHttpClient().GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false);
+                } catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !AsyncCancellationTokenSource.IsCancellationRequested)) {
+                    // the target cannot be reached (offline, the server is stopped) or does not answer in time: a failed resource, not an unhandled exception
+                    NativeTrace.Write($"the redirect to {targetUri} failed: {e.Message}");
+                    return new ResourceResponse { StatusCode = e is HttpRequestException ? 502 : 504 };
+                }
+                using (httpResponse) {
                     if (!httpResponse.IsSuccessStatusCode) {
                         // only the status: what a failing server or proxy answers (a 407 page...) must not be served with the origin of the application
                         NativeTrace.Write($"the redirect to {targetUri} answered {(int)httpResponse.StatusCode}");
@@ -192,11 +203,13 @@ namespace WebViewControl {
         }
 
         void INativeBrowserOwner.OnNavigationCommitted(string url) {
+            RefreshPageState();
             // the previous document is gone
             HandleContextReleased();
         }
 
         void INativeBrowserOwner.OnNavigationFinished(string url) {
+            RefreshPageState();
             if (url == null || UrlHelper.IsChromeInternalUrl(url)) {
                 return;
             }
@@ -227,10 +240,12 @@ namespace WebViewControl {
         }
 
         void INativeBrowserOwner.OnTitleChanged(string title) {
+            RefreshPageState();
             TitleChanged?.Invoke();
         }
 
         void INativeBrowserOwner.OnAddressChanged(string url) {
+            RefreshPageState();
             AsyncExecuteInUI(() => {
                 // Only the url that the page has now: a value that is already stale when this runs (the page changed its url again meanwhile,
                 // e.g. two history.pushState in a row) differs from the current url, so setting it would navigate back to it.
@@ -243,6 +258,12 @@ namespace WebViewControl {
         // how many times the process of this view ended: a page that crashes in a loop is not a single event
         private int processTerminationCount;
 
+        // the origin of the page, unless the details of the termination carry it already (the browser process of WebView2 ended: its web view is gone)
+        private string DescribePageOrigin() {
+            var origin = UrlHelper.GetOriginToReport(browser.Address);
+            return string.IsNullOrEmpty(origin) ? string.Empty : $"page origin '{origin}'; ";
+        }
+
         void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason, string details) {
             // scripts that were running will never complete
             HandleContextReleased();
@@ -250,7 +271,7 @@ namespace WebViewControl {
             FailQueuedScripts(new JavascriptException("ContextReleased", "The process of the page ended before the script was run"));
 
             var crashCount = Interlocked.Increment(ref processTerminationCount);
-            var message = $"WebView render process terminated ({reason}; {details}; page origin '{UrlHelper.GetOriginToReport(browser.Address)}'; {NativeRuntimeVersion}; termination {crashCount} of this view)";
+            var message = $"WebView render process terminated ({reason}; {details}; {DescribePageOrigin()}{NativeRuntimeVersion}; termination {crashCount} of this view)";
             Exception exception;
             switch (reason) {
                 case ProcessTerminationReason.Killed:

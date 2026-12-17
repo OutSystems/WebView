@@ -17,7 +17,7 @@ WebView lets you embed web content in .NET apps without bundling a browser: it u
 Linux was supported by the CEF based controls and is not anymore (the operating system has no web view that the control can use there): this is a breaking change.
 
 Other breaking changes (the namespace and type names are kept, so applications that use the control keep compiling): the CEF typed protected overrides and
-the WPF `OnPreviewKeyDown` / Avalonia `OnKeyDown` are removed, the constructor of `ResourceHandler` is internal, the download progress events are not available,
+the WPF `OnPreviewKeyDown` / Avalonia `OnKeyDown` are removed, the constructor of `ResourceHandler` is internal, the download progress events are not available, `BeforeResourceLoad` is not raised for `http(s)` requests on macOS, where WKWebView cannot intercept them, so what an application serves for them (for example ReactView's `ExternalResourceRequested`, which the UI Editor of ODC Studio uses for the images of the open module) goes to the network there and has to use a custom scheme instead,
 and `WebView` derives from `BaseControl` and implements the internal `INativeBrowserOwner`. The other differences are listed in
 [WebViewControl.Avalonia/README.md](WebViewControl.Avalonia/README.md#differences-to-the-cefglue-based-control).
 

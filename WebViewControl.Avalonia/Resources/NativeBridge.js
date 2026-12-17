@@ -670,4 +670,11 @@
         evalAllowed = false;
     }
     post({ t: "ctx", eval: evalAllowed });
+    // A page restored from the back/forward cache is not created again, so this script does not run again: native released the context when the
+    // navigation committed, and is told that the document of the page is ready once more.
+    window.addEventListener("pageshow", function (event) {
+        if (event.persisted) {
+            post({ t: "ctx", eval: evalAllowed });
+        }
+    });
 })();
