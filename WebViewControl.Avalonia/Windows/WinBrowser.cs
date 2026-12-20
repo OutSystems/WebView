@@ -22,9 +22,11 @@ namespace WebViewControl.Native.Win {
         private readonly WinBrowser browser;
         private readonly CoreWebView2WebResourceRequestedEventArgs args;
         private readonly CoreWebView2Deferral deferral;
+        private readonly int creation;
 
         public WinResourceRequest(WinBrowser browser, CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, NameValueCollection headers) {
             this.browser = browser;
+            creation = browser.CurrentCreation;
             this.args = args;
             this.deferral = deferral;
             Url = url;
@@ -51,8 +53,12 @@ namespace WebViewControl.Native.Win {
             }
         }
 
-        protected override void Send(ResourceResponse response, byte[] content) =>
+        protected override void Send(ResourceResponse response, byte[] content) {
+            if (creation != browser.CurrentCreation) {
+                return; // the request belongs to a web view that is gone (its browser process ended): its deferral is dead with it
+            }
             browser.SendResponse(args, deferral, Url, response, content, Headers?["Origin"]);
+        }
 
         protected override void ReportError(Exception exception) => browser.ReportError(exception);
 
@@ -182,6 +188,12 @@ namespace WebViewControl.Native.Win {
         /// The id of the browser process of the web view, 0 when it is not created (used by the tests that end the process).
         /// </summary>
         internal uint BrowserProcessId => core?.BrowserProcessId ?? 0;
+
+        /// <summary>
+        /// Identifies the web view that is current: what was started with another one (a request, a dialog) belongs to a web view that is gone
+        /// (its browser process ended) and must not be completed on the new one.
+        /// </summary>
+        internal int CurrentCreation => creationId;
 
         public bool IsWebSecurityDisabled { get; set; }
 
@@ -522,6 +534,7 @@ namespace WebViewControl.Native.Win {
             core.NavigationCompleted += OnNavigationCompleted;
             core.DocumentTitleChanged += OnDocumentTitleChanged;
             core.SourceChanged += OnSourceChanged; // also the url changes without a navigation (history.pushState, fragments)
+            core.HistoryChanged += OnHistoryChanged; // what can go back or forward changes with it, and the source event comes first
             core.NewWindowRequested += OnNewWindowRequested;
             core.ProcessFailed += OnProcessFailed;
             core.WebMessageReceived += OnWebMessageReceived;
@@ -882,6 +895,10 @@ namespace WebViewControl.Native.Win {
             });
         }
 
+        private void OnHistoryChanged(object sender, object e) {
+            Guard(() => owner.OnAddressChanged(Address));
+        }
+
         private void OnSourceChanged(object sender, CoreWebView2SourceChangedEventArgs e) {
             Guard(() => owner.OnAddressChanged(Address));
         }
@@ -1037,6 +1054,7 @@ namespace WebViewControl.Native.Win {
 
         private void OnScriptDialogOpening(object sender, CoreWebView2ScriptDialogOpeningEventArgs e) {
             var deferral = e.GetDeferral();
+            var creation = creationId;
 
             // the page is blocked until the deferral completes: it must complete once, whatever the handler of the owner does
             var answered = new OnceOnly();
@@ -1046,6 +1064,9 @@ namespace WebViewControl.Native.Win {
                 }
                 // the answer can come after the view was closed (and from any thread): the deferral is gone with the core by then
                 RunOnUIThread(() => {
+                    if (creation != creationId) {
+                        return; // the deferral is gone with the web view of a browser process that ended
+                    }
                     try {
                         if (accepted) {
                             e.ResultText = text ?? string.Empty;
@@ -1233,6 +1254,7 @@ namespace WebViewControl.Native.Win {
                     released.NavigationCompleted -= OnNavigationCompleted;
                     released.DocumentTitleChanged -= OnDocumentTitleChanged;
                     released.SourceChanged -= OnSourceChanged;
+                    released.HistoryChanged -= OnHistoryChanged;
                     released.NewWindowRequested -= OnNewWindowRequested;
                     released.ProcessFailed -= OnProcessFailed;
                     released.WebMessageReceived -= OnWebMessageReceived;

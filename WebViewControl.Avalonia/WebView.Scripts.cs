@@ -31,6 +31,11 @@ namespace WebViewControl {
             public volatile bool Abandoned;
 
             /// <summary>
+            /// Set when the page refused the script because of its eval policy and it was sent again as it is.
+            /// </summary>
+            public bool Resent;
+
+            /// <summary>
             /// The id the evaluation runs with, 0 while it was not sent.
             /// </summary>
             public int Id;
@@ -424,6 +429,10 @@ namespace WebViewControl {
                             ((INativeBrowserOwner)this).OnExternalDragEntered(draggedFilePaths, null);
                         }
                         break;
+                    case "evalblocked":
+                        // the policy of the page (a meta tag, in force after the first script) refuses what is compiled with eval
+                        pageForbidsEval = true;
+                        break;
                     case "bind":
                         if (BridgeMessageFilter.TryGetString(message, "name", out var bindName)) {
                             HandleBindRequest(bindName);
@@ -470,6 +479,18 @@ namespace WebViewControl {
                 if (!runningEvaluations.Remove(id, out task)) {
                     return;
                 }
+            }
+
+            if (!success && !task.Resent && !isDisposing && value.ValueKind == JsonValueKind.Object &&
+                BridgeMessageFilter.TryGetString(value, "name", out var errorName) && errorName == "EvalError") {
+                // the page forbids eval and the context did not say so (see "evalblocked"): the script is sent again, without it
+                pageForbidsEval = true;
+                task.Resent = true;
+                lock (pendingScripts) {
+                    pendingScripts.Enqueue(task);
+                }
+                FlushScripts();
+                return;
             }
 
             if (success) {

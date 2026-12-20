@@ -48,7 +48,7 @@ Things that behave differently or are not available (yet):
   The synchronous waits of the libraries built on this control (`ExecutionEngine.EvaluateMethod<T>`, generated for methods returning values) go through
   `WebView.WaitForResult`, which runs a nested application event loop while waiting: everything else (input, timers, other commands) is processed meanwhile,
   so prefer the async variants. A wait whose view is disposed meanwhile throws `ObjectDisposedException`.
-* `BeforeResourceLoad` is not raised for `http(s)` requests: they cannot be intercepted by WKWebView (so ReactView's `ExternalResourceRequested` never fires).
+* **macOS:** `BeforeResourceLoad` is not raised for `http(s)` requests: they cannot be intercepted by WKWebView (so ReactView's `ExternalResourceRequested` never fires).
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
 * `IsSecurityDisabled` turns off the same origin policy for the whole view (`--disable-web-security` with WebView2, its own browser process; WebKit's
   equivalent on macOS): cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. The CefGlue based control did

@@ -509,6 +509,22 @@
             }
         },
 
+        // the page was restored from the back/forward cache: what it had in flight was answered to a document that native dropped, so the calls
+        // are rejected (the page can ask again) and the objects the page still waits for are asked for again
+        restored: function () {
+            var calls = Array.from(pendingCalls.values());
+            pendingCalls.clear();
+            calls.forEach(function (call) {
+                call.reject(new Error("The page was restored from the cache while the call was running"));
+            });
+        },
+
+        rebind: function () {
+            pendingBinds.forEach(function (waiters, name) {
+                post({ t: "bind", name: name });
+            });
+        },
+
         resolve: function (id, value) {
             var call = pendingCalls.get(id);
             if (call) {
@@ -674,7 +690,18 @@
     // navigation committed, and is told that the document of the page is ready once more.
     window.addEventListener("pageshow", function (event) {
         if (event.persisted) {
+            window.__rv.restored();
             post({ t: "ctx", eval: evalAllowed });
+            window.__rv.rebind();
         }
     });
+
+    // A policy in a <meta> tag is only in force once the parser reaches it, after this script ran: the page said that eval is allowed, and
+    // the scripts of native that were compiled with it are refused. Native is told, it sends them as they are (and the refused ones again).
+    document.addEventListener("securitypolicyviolation", function (event) {
+        if (evalAllowed && event.blockedURI === "eval") {
+            evalAllowed = false;
+            post({ t: "evalblocked" });
+        }
+    }, true);
 })();

@@ -40,7 +40,7 @@ namespace WebViewControl {
         public event Action WebViewInitialized;
 
         /// <summary>
-        /// NOTE: This event is not executed on the UI thread. Do not use Dipatcher.Invoke (use BeginInvoke) while in the context of this event otherwise it may lead to a dead-lock.
+        /// NOTE: This event is raised in the UI thread, inside the decision about the navigation: what it does delays the navigation, and a script that waits for the page started from it does not complete until it returns.
         /// </summary>
         public event BeforeNavigateEventHandler BeforeNavigate;
 
@@ -260,6 +260,9 @@ namespace WebViewControl {
             set => browser.IsWebSecurityDisabled = value;
         }
 
+        /// <summary>
+        /// Whether the invalid certificates are accepted. WebView2 reads it when the view is created: set it before the view is.
+        /// </summary>
         public bool IgnoreCertificateErrors { get; set; }
 
         public bool IsHistoryDisabled { get; set; }
@@ -283,7 +286,7 @@ namespace WebViewControl {
             set {
                 disableFileDialogs = value;
                 // enforced by the browser where the engine allows it (the script of the page is only a second barrier: the page can change it)
-                browser?.SetFileDialogsDisabled(value);
+                RunInUI(() => browser?.SetFileDialogsDisabled(value));
                 ApplyDocumentSettings();
             }
         }
@@ -324,7 +327,7 @@ namespace WebViewControl {
         public void ShowDeveloperTools() {
             ExecuteWhenInitialized(() => {
                 browser.ShowDeveloperTools();
-                allowDeveloperTools = true; // opening them allows them
+                AllowDeveloperTools = true; // opening them allows them (also the key of the page)
                 isDeveloperToolsOpened = true;
             });
         }

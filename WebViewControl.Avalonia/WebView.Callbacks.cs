@@ -88,7 +88,7 @@ namespace WebViewControl {
 
         private const int MaxRedirects = 10;
 
-        // a redirected resource that does not answer must not keep the page waiting for the default 100 seconds
+        // a redirected resource that does not answer must not keep the page waiting for the default 100 seconds (the time to its headers: the body takes what it takes)
         private static readonly TimeSpan RedirectTimeout = TimeSpan.FromSeconds(20);
 
         // One client per certificate policy and proxy credentials: the strict client never trusts an invalid certificate, and the credentials
@@ -147,7 +147,7 @@ namespace WebViewControl {
                 // origin of the application, and not the cookies of the view).
                 HttpResponseMessage httpResponse;
                 try {
-                    httpResponse = await GetRedirectsHttpClient().GetAsync(targetUri, AsyncCancellationTokenSource.Token).ConfigureAwait(false);
+                    httpResponse = await GetRedirectsHttpClient().GetAsync(targetUri, HttpCompletionOption.ResponseHeadersRead, AsyncCancellationTokenSource.Token).ConfigureAwait(false);
                 } catch (Exception e) when (e is HttpRequestException || (e is OperationCanceledException && !AsyncCancellationTokenSource.IsCancellationRequested)) {
                     // the target cannot be reached (offline, the server is stopped) or does not answer in time: a failed resource, not an unhandled exception
                     NativeTrace.Write($"the redirect to {targetUri} failed: {e.Message}");
@@ -214,10 +214,7 @@ namespace WebViewControl {
                 return;
             }
 
-            if (url == DefaultLocalUrl) {
-                // finished loading local url, discard html
-                htmlToLoad = null;
-            }
+            // (the html stays until the next load: a reload and the page that is loaded again after the browser process ended need it)
 
             if (Navigated != null) {
                 AsyncExecuteInUI(() => Navigated?.Invoke(url, string.Empty));
@@ -229,10 +226,6 @@ namespace WebViewControl {
                 return;
             }
 
-            if (url == DefaultLocalUrl) {
-                // failed loading default local url, discard html
-                htmlToLoad = null;
-            }
 
             if (LoadFailed != null) {
                 AsyncExecuteInUI(() => LoadFailed?.Invoke(url, errorCode, string.Empty));
@@ -265,6 +258,7 @@ namespace WebViewControl {
         }
 
         void INativeBrowserOwner.OnProcessTerminated(ProcessTerminationReason reason, string details) {
+            RefreshPageState(); // what the web view reports now (nothing, when it is released): not the page that ended
             // scripts that were running will never complete
             HandleContextReleased();
             // and the ones that were waiting to be sent were for the page that is gone: they must not run in the next one

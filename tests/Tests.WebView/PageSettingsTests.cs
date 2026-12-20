@@ -49,5 +49,55 @@ namespace Tests.WebView {
                     "var e = new MouseEvent('click', { bubbles: true, cancelable: true }); document.getElementById('file').dispatchEvent(e); return e.defaultPrevented;"));
             });
         }
+
+        [Test(Description = "The state of the page is readable from a thread that is not the UI thread, without waiting for it")]
+        public async Task PageStateIsReadableFromAnotherThread() {
+            await Run(async () => {
+                await Load("<html><head><title>read me</title></head><body></body></html>");
+
+                var (title, canGoBack, canGoForward) = await Task.Run(() => (TargetView.Title, TargetView.CanGoBack, TargetView.CanGoForward));
+
+                Assert.AreEqual("read me", title);
+                Assert.IsFalse(canGoBack);
+                Assert.IsFalse(canGoForward);
+            });
+        }
+
+        [Test(Description = "A page restored from the back/forward cache gets its calls rejected (what it had in flight is lost) and can script and call again")]
+        public async Task PageRestoredFromTheCacheCanCallAgain() {
+            await Run(async () => {
+                var never = new TaskCompletionSource<int>();
+                RegisterJavascriptObject("Pending", (Func<Task<int>>)(() => never.Task));
+                RegisterJavascriptObject("Quick", (Func<int>)(() => 7));
+                await Load("<html><body></body></html>");
+
+                TargetView.ExecuteScript("window.outcome = 'waiting'; Pending.invoke().then(function () { window.outcome = 'resolved'; }, function () { window.outcome = 'rejected'; });");
+                var contextCreatedAgain = new TaskCompletionSource<bool>();
+                TargetView.JavascriptContextCreated += _ => contextCreatedAgain.TrySetResult(true);
+                TargetView.ExecuteScript("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));");
+                await contextCreatedAgain.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                string outcome;
+                do {
+                    outcome = await TargetView.EvaluateScript<string>("return window.outcome;");
+                    await Task.Delay(50);
+                } while (outcome == "waiting" && DateTime.UtcNow < deadline);
+
+                Assert.AreEqual("rejected", outcome);
+                Assert.AreEqual(7, await TargetView.EvaluateScript<int>("return Quick.invoke();"));
+            });
+        }
+
+        [Test(Description = "A page whose content security policy (in a meta tag, that is in force after the bridge looked) forbids eval can still be scripted")]
+        public async Task ScriptsRunInAPageThatForbidsEval() {
+            await Run(async () => {
+                await Load("<html><head><meta http-equiv='Content-Security-Policy' content=\"script-src 'unsafe-inline'\"></head><body>no eval</body></html>");
+
+                Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1;"));
+                Assert.AreEqual("no eval", await TargetView.EvaluateScript<string>("return document.body.textContent;"));
+                Assert.AreEqual(3, await TargetView.EvaluateScript<int>("return 1 + 2;"));
+            });
+        }
     }
 }
