@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
-using System.IO;
-using System.Threading;
 using Avalonia.Threading;
 using static WebViewControl.Native.Mac.Objc;
 
@@ -62,13 +60,12 @@ namespace WebViewControl.Native.Mac {
         protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
     }
 
-    internal sealed class MacBrowser : INativeBrowser {
+    internal sealed class MacBrowser : NativeBrowserBase, INativeBrowser {
 
         private const string BridgeHandlerName = "rvBridge";
 
         private static IntPtr sharedNonPersistentDataStore;
 
-        private readonly INativeBrowserOwner owner;
         private readonly Dictionary<IntPtr, MacResourceRequest> activeTasks = new Dictionary<IntPtr, MacResourceRequest>();
 
         private IntPtr bridge;
@@ -83,9 +80,7 @@ namespace WebViewControl.Native.Mac {
         private double hostWidth;
         private double hostHeight;
         private bool isHostAttached;
-        private bool disposed;
         private bool allowDeveloperTools;
-        private string lastTitle;
 
         static MacBrowser() {
             if (NativeTrace.Enabled) {
@@ -97,8 +92,7 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
-        public MacBrowser(INativeBrowserOwner owner) {
-            this.owner = owner;
+        public MacBrowser(INativeBrowserOwner owner) : base(owner) {
         }
 
         public bool IsCreated => webView != IntPtr.Zero;
@@ -396,7 +390,7 @@ namespace WebViewControl.Native.Mac {
 
         public string Address => webView == IntPtr.Zero ? null : FromNSUrl(Send(webView, Sel("URL")));
 
-        public string Title => webView == IntPtr.Zero ? null : FromNSString(Send(webView, Sel("title")));
+        public override string Title => webView == IntPtr.Zero ? null : FromNSString(Send(webView, Sel("title")));
 
         public bool CanGoBack => webView != IntPtr.Zero && SendBool(webView, Sel("canGoBack")) != 0;
 
@@ -651,14 +645,6 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
-        private void NotifyTitle() {
-            var title = Title;
-            if (title != lastTitle) {
-                lastTitle = title;
-                owner.OnTitleChanged(title);
-            }
-        }
-
         private void NotifyAddress() {
             var address = Address;
             if (address != lastAddress) {
@@ -786,51 +772,6 @@ namespace WebViewControl.Native.Mac {
         }
 
         // ---- helpers -------------------------------------------------------------------------------------------------
-
-        /// <param name="onSkipped">Called when the action will never run because the browser was disposed</param>
-        internal void RunOnUIThread(Action action, Action onSkipped = null) {
-            if (disposed) {
-                // what is skipped is still done where the action would have run (WebKit expects its handlers to be called in the main thread)
-                if (onSkipped != null) {
-                    if (Dispatcher.UIThread.CheckAccess()) {
-                        Guard(onSkipped);
-                    } else {
-                        Dispatcher.UIThread.Post(() => Guard(onSkipped));
-                    }
-                }
-                return;
-            }
-            if (Dispatcher.UIThread.CheckAccess()) {
-                Guard(action);
-            } else {
-                Dispatcher.UIThread.Post(() => {
-                    if (!disposed) {
-                        Guard(action);
-                    } else if (onSkipped != null) {
-                        Guard(onSkipped);
-                    }
-                });
-            }
-        }
-
-        /// <summary>
-        /// Exceptions cannot cross the objective-c boundary, forward them to the owner instead.
-        /// </summary>
-        internal void Guard(Action action) {
-            try {
-                action();
-            } catch (Exception e) {
-                ReportError(e);
-            }
-        }
-
-        internal void ReportError(Exception e) {
-            try {
-                owner.OnError(e);
-            } catch {
-                // nothing else to do
-            }
-        }
 
         // the JavaScript dialogs that the owner holds without having answered: dismissed when the view is disposed
         private readonly List<Action> openDialogs = new List<Action>();

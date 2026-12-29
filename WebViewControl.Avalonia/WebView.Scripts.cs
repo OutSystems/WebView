@@ -877,25 +877,46 @@ namespace WebViewControl {
 
         // ---- javascript errors ---------------------------------------------------------------------------------------
 
-        private static readonly Regex V8StackFrameRegex = new Regex(@"at\s*(?<method>.*?)\s\(?(?<location>[^\s]+):(?<line>\d+):(?<column>\d+)", RegexOptions.Compiled);
-        private static readonly Regex JavascriptCoreStackFrameRegex = new Regex(@"^(?<method>[^@]*)@(?:(?<location>.+):(?<line>\d+):(?<column>\d+))?$", RegexOptions.Compiled);
+        // The stack comes from the page (not trusted): the lines are capped and the matches have a timeout, so a crafted stack cannot hang the UI thread
+        private static readonly TimeSpan StackMatchTimeout = TimeSpan.FromMilliseconds(100);
+        private const int MaxStackLength = 16 * 1024;
+        private const int MaxStackLineLength = 512;
+        private static readonly Regex V8StackFrameRegex = new Regex(@"at\s*(?<method>.*?)\s\(?(?<location>[^\s]+):(?<line>\d+):(?<column>\d+)", RegexOptions.Compiled, StackMatchTimeout);
+        private static readonly Regex JavascriptCoreStackFrameRegex = new Regex(@"^(?<method>[^@]*)@(?:(?<location>.+):(?<line>\d+):(?<column>\d+))?$", RegexOptions.Compiled, StackMatchTimeout);
 
-        private static JavascriptException CreateJavascriptException(string name, string message, string stack, string evaluatedFunctionName) {
+        // A position the page makes up can be larger than an int: it is not worth an exception
+        private static int ParsePosition(string value) {
+            return int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) ? position : 0;
+        }
+
+        internal static JavascriptException CreateJavascriptException(string name, string message, string stack, string evaluatedFunctionName) {
             var frames = new List<JavascriptStackFrame>();
 
             if (!string.IsNullOrEmpty(evaluatedFunctionName)) {
                 frames.Add(new JavascriptStackFrame(evaluatedFunctionName, "eval", 0, 0));
             }
 
-            foreach (var line in (stack ?? string.Empty).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
-                var match = V8StackFrameRegex.Match(line);
-                if (!match.Success) {
-                    match = JavascriptCoreStackFrameRegex.Match(line.Trim());
+            stack = stack ?? string.Empty;
+            if (stack.Length > MaxStackLength) {
+                stack = stack.Substring(0, MaxStackLength);
+            }
+            foreach (var line in stack.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+                if (line.Length > MaxStackLineLength) {
+                    continue;
+                }
+                Match match;
+                try {
+                    match = V8StackFrameRegex.Match(line);
+                    if (!match.Success) {
+                        match = JavascriptCoreStackFrameRegex.Match(line.Trim());
+                    }
+                } catch (RegexMatchTimeoutException) {
+                    continue;
                 }
                 if (match.Success) {
                     // WebKit gives no location to the frames of evaluated code (the function name is all there is)
                     var hasPosition = match.Groups["line"].Success && match.Groups["column"].Success;
-                    frames.Add(new JavascriptStackFrame(match.Groups["method"].Value, match.Groups["location"].Value, hasPosition ? int.Parse(match.Groups["column"].Value) : 0, hasPosition ? int.Parse(match.Groups["line"].Value) : 0));
+                    frames.Add(new JavascriptStackFrame(match.Groups["method"].Value, match.Groups["location"].Value, hasPosition ? ParsePosition(match.Groups["column"].Value) : 0, hasPosition ? ParsePosition(match.Groups["line"].Value) : 0));
                 }
             }
 

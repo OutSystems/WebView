@@ -57,6 +57,30 @@ namespace Tests.WebView {
             Assert.AreEqual(1, System.Text.RegularExpressions.Regex.Matches(arguments, "--disable-features").Count);
         }
 
+        [Test(Description = "A value with spaces is one argument: it is quoted, because the arguments are one string separated by spaces")]
+        public void SwitchValueWithSpacesIsQuoted() {
+            var settings = new GlobalSettings();
+            settings.AddCommandLineSwitch("user-agent", "My App 1.0");
+
+            StringAssert.Contains("--user-agent=\"My App 1.0\"", WinBrowser.BuildBrowserArguments(settings, Plain, 0));
+        }
+
+        [Test(Description = "A quote inside a value is escaped")]
+        public void QuoteInsideASwitchValueIsEscaped() {
+            var settings = new GlobalSettings();
+            settings.AddCommandLineSwitch("some-switch", "a \"b\" c");
+
+            StringAssert.Contains("--some-switch=\"a \\\"b\\\" c\"", WinBrowser.BuildBrowserArguments(settings, Plain, 0));
+        }
+
+        [Test(Description = "A value without spaces is left as it is")]
+        public void SwitchValueWithoutSpacesIsNotQuoted() {
+            var settings = new GlobalSettings();
+            settings.AddCommandLineSwitch("lang", "pt-PT");
+
+            StringAssert.Contains("--lang=pt-PT", WinBrowser.BuildBrowserArguments(settings, Plain, 0));
+        }
+
         [Test(Description = "The user data folder of each environment has its own suffix")]
         public void EnvironmentsHaveTheirOwnFolders() {
             Assert.AreEqual(string.Empty, WinBrowser.GetFolderSuffix(Plain));

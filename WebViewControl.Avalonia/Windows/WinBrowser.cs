@@ -113,7 +113,7 @@ namespace WebViewControl.Native.Win {
     /// <see cref="INativeBrowser"/> implemented with WebView2 (the Chromium based, evergreen, web view of Windows).
     /// Only the <c>Microsoft.Web.WebView2.Core</c> api is used: the web view is hosted in a child window (HWND) of the avalonia window.
     /// </summary>
-    internal sealed class WinBrowser : INativeBrowser {
+    internal sealed class WinBrowser : NativeBrowserBase, INativeBrowser {
 
         private static readonly string[] ExternalSchemes = { Uri.UriSchemeHttp, Uri.UriSchemeHttps };
 
@@ -136,7 +136,6 @@ namespace WebViewControl.Native.Win {
         private bool ignoreCertificateErrors;
         private static IntPtr parkingWindow;
 
-        private readonly INativeBrowserOwner owner;
         private readonly HashSet<string> authenticationAttempts = new HashSet<string>();
 
         private CoreWebView2Environment environment;
@@ -147,7 +146,6 @@ namespace WebViewControl.Native.Win {
         private CoreWebView2 core;
         private bool isCreating;
         private bool isInitialized;
-        private bool disposed;
 
         // The window that avalonia hosts. The web view lives in it while the host has a size, otherwise (not hosted, or the host is still empty)
         // it is "parked" in an invisible window and keeps the size it was preloaded with: the page has to be rendered to report the size of its content,
@@ -171,13 +169,11 @@ namespace WebViewControl.Native.Win {
         private bool allowDeveloperTools;
         private double zoomFactor = 1.0;
         private bool isLoading;
-        private string lastTitle;
         // the page of the web view whose browser process ended, reloaded in the new web view when the application asked for a reload meanwhile
         private string addressOfEndedBrowser;
         private bool isReloadPending;
 
-        public WinBrowser(INativeBrowserOwner owner) {
-            this.owner = owner;
+        public WinBrowser(INativeBrowserOwner owner) : base(owner) {
         }
 
         public bool IsCreated => isInitialized;
@@ -203,12 +199,12 @@ namespace WebViewControl.Native.Win {
             if (isCreating || isInitialized || disposed) {
                 return;
             }
-            isCreating = true;
-
             preloadWidth = Math.Max(1, width);
             preloadHeight = Math.Max(1, height);
 
+            // Before the flag: when the window cannot be created the next attach has to be able to try again
             EnsureParkingWindow();
+            isCreating = true;
             CreateAsync();
         }
 
@@ -402,12 +398,20 @@ namespace WebViewControl.Native.Win {
                 if (name == "--disable-features" && item.Value != null) {
                     disabledFeatures.AddRange(item.Value.Split(','));
                 } else {
-                    arguments.Add(string.IsNullOrEmpty(item.Value) ? name : $"{name}={item.Value}");
+                    arguments.Add(string.IsNullOrEmpty(item.Value) ? name : $"{name}={QuoteSwitchValue(item.Value)}");
                 }
             }
 
             arguments.Add("--disable-features=" + string.Join(",", disabledFeatures));
             return string.Join(" ", arguments);
+        }
+
+        // The arguments are one space separated string: a value with spaces has to be quoted to stay one argument
+        private static string QuoteSwitchValue(string value) {
+            if (value.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) {
+                return value;
+            }
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
         }
 
         private const string NoSecurityFolderSuffix = "-nosecurity";
@@ -653,7 +657,7 @@ namespace WebViewControl.Native.Win {
 
         public string Address => core?.Source;
 
-        public string Title => core?.DocumentTitle;
+        public override string Title => core?.DocumentTitle;
 
         public bool CanGoBack => core != null && core.CanGoBack;
 
@@ -905,14 +909,6 @@ namespace WebViewControl.Native.Win {
 
         private void OnDocumentTitleChanged(object sender, object e) {
             Guard(NotifyTitle);
-        }
-
-        private void NotifyTitle() {
-            var title = Title;
-            if (title != lastTitle) {
-                lastTitle = title;
-                owner.OnTitleChanged(title);
-            }
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e) {
@@ -1189,48 +1185,6 @@ namespace WebViewControl.Native.Win {
         }
 
         // ---- helpers -------------------------------------------------------------------------------------------------
-
-        /// <param name="onSkipped">Called (in the calling thread) when the action will never run because the browser was disposed</param>
-        internal void RunOnUIThread(Action action, Action onSkipped = null) {
-            if (disposed) {
-                onSkipped?.Invoke();
-                return;
-            }
-            if (UIThread.CheckAccess()) {
-                Guard(action);
-            } else {
-                UIThread.Post(() => {
-                    if (!disposed) {
-                        Guard(action);
-                    } else {
-                        onSkipped?.Invoke();
-                    }
-                });
-            }
-        }
-
-        /// <summary>
-        /// The handlers of WebView2 must not throw, forward the exceptions to the owner instead.
-        /// </summary>
-        private void Guard(Action action, Action onError = null) {
-            try {
-                action();
-            } catch (Exception e) {
-                ReportError(e);
-                onError?.Invoke();
-            }
-        }
-
-        internal void ReportError(Exception e) {
-            if (e == null) {
-                return;
-            }
-            try {
-                owner.OnError(e);
-            } catch {
-                // nothing else to do
-            }
-        }
 
         /// <summary>
         /// Unsubscribes from the web view and closes its controller (and so its browser process and window): when the view is disposed, and when

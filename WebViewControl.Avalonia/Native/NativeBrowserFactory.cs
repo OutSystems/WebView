@@ -8,7 +8,7 @@ namespace WebViewControl.Native {
 
     /// <summary>
     /// Creates the native web view of the operating system. The backends that exist depend on the UI framework (the WPF control has no macOS
-    /// one): each project says which in its own <c>NativeBrowserFactory.Avalonia.cs</c> (the WPF project has its own factory file).
+    /// one): the Avalonia project says which in its <c>NativeBrowserFactory.Avalonia.cs</c> (macOS); the WPF project excludes that file and implements none, so only the Windows branch runs there.
     /// </summary>
     internal static partial class NativeBrowserFactory {
 

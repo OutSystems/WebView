@@ -20,7 +20,7 @@ namespace WebViewControl.Native {
             InterceptCall = interceptCall;
             methods = target.GetType()
                             .GetMethods(BindingFlags.Instance | BindingFlags.Public)
-                            .Where(m => !m.IsSpecialName)
+                            .Where(m => !m.IsSpecialName && m.DeclaringType != typeof(object))
                             .GroupBy(m => ToJavascriptMemberName(m.Name))
                             .ToDictionary(g => g.Key, g => new NativeMethod(g.First()));
         }
