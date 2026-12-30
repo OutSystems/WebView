@@ -57,6 +57,9 @@ namespace WebViewControl.Native.Win {
             if (creation != browser.CurrentCreation) {
                 return; // the request belongs to a web view that is gone (its browser process ended): its deferral is dead with it
             }
+            if (response == null && browser.TryFetchWithCors(args, deferral, Url, Method, ResourceType, Headers)) {
+                return; // not served by the application: fetched with the CORS header (the deferral is completed when done)
+            }
             browser.SendResponse(args, deferral, Url, response, content, Headers?["Origin"]);
         }
 
@@ -130,7 +133,7 @@ namespace WebViewControl.Native.Win {
         // UI thread, which WPF accepts once the previous is gone, start their own)
         private static readonly KeyedTaskCache<EnvironmentKey, CoreWebView2Environment> environments = new KeyedTaskCache<EnvironmentKey, CoreWebView2Environment>(CreateEnvironmentAsync);
 
-        internal readonly record struct EnvironmentKey(bool DisableWebSecurity, bool IgnoreCertificateErrors);
+        internal readonly record struct EnvironmentKey(bool IgnoreCertificateErrors);
 
         // true when this view was created in the environment of the views that ignore the certificate errors
         private bool ignoreCertificateErrors;
@@ -191,7 +194,40 @@ namespace WebViewControl.Native.Win {
         /// </summary>
         internal int CurrentCreation => creationId;
 
+        /// <summary>
+        /// The stylesheets and fonts of other origins are served with a CORS header (see <see cref="CorsResourceFetcher"/>): the same origin policy of the
+        /// browser is not turned off. Read when each request is made.
+        /// </summary>
         public bool IsWebSecurityDisabled { get; set; }
+
+        /// <summary>
+        /// Serves the request that the application did not serve with the CORS header, when the web security of the view is disabled.
+        /// </summary>
+        internal bool TryFetchWithCors(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, ResourceType resourceType, NameValueCollection headers) {
+            if (!IsWebSecurityDisabled || !CorsResourceFetcher.ShouldFetch(url, method, resourceType)) {
+                return false;
+            }
+
+            var creation = creationId;
+            Task.Run(async () => {
+                ResourceResponse response = null;
+                byte[] content = Array.Empty<byte>();
+                try {
+                    response = await CorsResourceFetcher.FetchAsync(url, headers, ignoreCertificateErrors).ConfigureAwait(false);
+                    content = response.ReadContent();
+                } catch (Exception e) {
+                    // not reachable from here (a proxy, a certificate): the browser loads it from the network itself, as without this
+                    NativeTrace.Write($"fetching {url} with a CORS header failed: {e.Message}");
+                    response = null;
+                }
+                RunOnUIThread(() => {
+                    if (creation == creationId) {
+                        SendResponse(args, deferral, url, response, content, headers?["Origin"]);
+                    }
+                });
+            });
+            return true;
+        }
 
         // ---- creation ------------------------------------------------------------------------------------------------
 
@@ -216,7 +252,7 @@ namespace WebViewControl.Native.Win {
             try {
                 NativeTrace.Write($"creating the web view: runtime folder override={Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") ?? "none"}, runtime={GetRuntimeVersion()}");
                 ignoreCertificateErrors = owner.IgnoreCertificateErrors;
-                var key = new EnvironmentKey(IsWebSecurityDisabled, ignoreCertificateErrors);
+                var key = new EnvironmentKey(ignoreCertificateErrors);
                 var task = GetEnvironmentTask(key);
                 environmentKey = key;
                 environmentTask = task;
@@ -374,22 +410,16 @@ namespace WebViewControl.Native.Win {
             // the views are created before they are hosted (preload), the native occlusion calculation would consider them hidden
             var disabledFeatures = new List<string> { "CalculateNativeWinOcclusion" };
             var arguments = new List<string>();
-            var disableWebSecurity = key.DisableWebSecurity;
-
-            if (disableWebSecurity) {
-                // IsSecurityDisabled: the same origin policy is off for the whole browser process
-                arguments.Add("--disable-web-security");
-            }
             if (settings.EnableVideoAutoplay) {
                 arguments.Add("--autoplay-policy=no-user-gesture-required");
             }
 
             // Remote debugging (CDP), in the builds with REMOTE_DEBUG_SUPPORT, from WEBVIEW_REMOTE_DEBUGGING_PORT. A browser process has one port, and the
-            // views with web security disabled or ignoring certificate errors have their own, so each environment takes the next port: the port itself
-            // for the plain views, +1 without web security, +2 ignoring certificate errors, +3 both. A "remote-debugging-port" switch of the application wins.
+            // views ignoring certificate errors have their own, so each environment takes the next port: the port itself
+            // for the plain views, +1 ignoring certificate errors. A "remote-debugging-port" switch of the application wins.
             if (debuggingPort > 0 && !settings.CommandLineSwitches.Any(item => item.Key.TrimStart('-') == "remote-debugging-port")) {
-                var port = debuggingPort + (key.DisableWebSecurity ? 1 : 0) + (key.IgnoreCertificateErrors ? 2 : 0);
-                NativeTrace.Write($"remote debugging (CDP) of the web views {(key.DisableWebSecurity ? "without web security " : "")}{(key.IgnoreCertificateErrors ? "ignoring certificate errors " : "")}on http://localhost:{port}");
+                var port = debuggingPort + (key.IgnoreCertificateErrors ? 1 : 0);
+                NativeTrace.Write($"remote debugging (CDP) of the web views {(key.IgnoreCertificateErrors ? "ignoring certificate errors " : "")}on http://localhost:{port}");
                 arguments.Add("--remote-debugging-port=" + port);
             }
 
@@ -414,12 +444,13 @@ namespace WebViewControl.Native.Win {
             return "\"" + value.Replace("\"", "\\\"") + "\"";
         }
 
+        // (the views without web security had their own folder in previous versions: the ones a previous run left behind are still cleaned up)
         private const string NoSecurityFolderSuffix = "-nosecurity";
         private const string IgnoreCertificatesFolderSuffix = "-nocertcheck";
 
         /// <summary>The environments have their own user data folder (their own browser process): the suffix tells which.</summary>
         internal static string GetFolderSuffix(EnvironmentKey key) =>
-            (key.DisableWebSecurity ? NoSecurityFolderSuffix : string.Empty) + (key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty);
+            key.IgnoreCertificateErrors ? IgnoreCertificatesFolderSuffix : string.Empty;
 
         /// <summary>True for the name of a cache folder that was generated by the control (the ones that a previous run can leave behind).</summary>
         internal static bool IsGeneratedCacheFolderName(string name) => GeneratedCacheFolderName.IsMatch(name);

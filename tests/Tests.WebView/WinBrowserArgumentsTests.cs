@@ -9,25 +9,19 @@ namespace Tests.WebView {
     /// </summary>
     public class WinBrowserArgumentsTests {
 
-        private static readonly WinBrowser.EnvironmentKey Plain = new WinBrowser.EnvironmentKey(false, false);
-        private static readonly WinBrowser.EnvironmentKey NoSecurity = new WinBrowser.EnvironmentKey(true, false);
-        private static readonly WinBrowser.EnvironmentKey NoCertCheck = new WinBrowser.EnvironmentKey(false, true);
-        private static readonly WinBrowser.EnvironmentKey Both = new WinBrowser.EnvironmentKey(true, true);
+        private static readonly WinBrowser.EnvironmentKey Plain = new WinBrowser.EnvironmentKey(false);
+        private static readonly WinBrowser.EnvironmentKey NoCertCheck = new WinBrowser.EnvironmentKey(true);
 
-        [Test(Description = "Web security is only off for the environment that asked for it")]
-        public void WebSecurityIsDisabledOnlyWhenTheKeySaysSo() {
+        [Test(Description = "The same origin policy of the browser is never turned off: IsSecurityDisabled serves the CORS header instead")]
+        public void WebSecurityIsNeverDisabledInTheBrowser() {
             StringAssert.DoesNotContain("--disable-web-security", WinBrowser.BuildBrowserArguments(new GlobalSettings(), Plain, 0));
             StringAssert.DoesNotContain("--disable-web-security", WinBrowser.BuildBrowserArguments(new GlobalSettings(), NoCertCheck, 0));
-            StringAssert.Contains("--disable-web-security", WinBrowser.BuildBrowserArguments(new GlobalSettings(), NoSecurity, 0));
-            StringAssert.Contains("--disable-web-security", WinBrowser.BuildBrowserArguments(new GlobalSettings(), Both, 0));
         }
 
         [Test(Description = "Every environment has its own port, so two browser processes never share one")]
         public void EachEnvironmentHasItsOwnDebuggingPort() {
             StringAssert.Contains("--remote-debugging-port=9000", WinBrowser.BuildBrowserArguments(new GlobalSettings(), Plain, 9000));
-            StringAssert.Contains("--remote-debugging-port=9001", WinBrowser.BuildBrowserArguments(new GlobalSettings(), NoSecurity, 9000));
-            StringAssert.Contains("--remote-debugging-port=9002", WinBrowser.BuildBrowserArguments(new GlobalSettings(), NoCertCheck, 9000));
-            StringAssert.Contains("--remote-debugging-port=9003", WinBrowser.BuildBrowserArguments(new GlobalSettings(), Both, 9000));
+            StringAssert.Contains("--remote-debugging-port=9001", WinBrowser.BuildBrowserArguments(new GlobalSettings(), NoCertCheck, 9000));
         }
 
         [Test(Description = "Without a port (not a remote debugging build) nothing is added")]
@@ -84,13 +78,11 @@ namespace Tests.WebView {
         [Test(Description = "The user data folder of each environment has its own suffix")]
         public void EnvironmentsHaveTheirOwnFolders() {
             Assert.AreEqual(string.Empty, WinBrowser.GetFolderSuffix(Plain));
-            Assert.AreEqual("-nosecurity", WinBrowser.GetFolderSuffix(NoSecurity));
             Assert.AreEqual("-nocertcheck", WinBrowser.GetFolderSuffix(NoCertCheck));
-            Assert.AreEqual("-nosecurity-nocertcheck", WinBrowser.GetFolderSuffix(Both));
         }
 
         [TestCase("WebView0123456789abcdef0123456789abcdef12345", true)]
-        [TestCase("WebView0123456789abcdef0123456789abcdef12345-nosecurity", true)]
+        [TestCase("WebView0123456789abcdef0123456789abcdef12345-nosecurity", true, Description = "Left by a previous version")]
         [TestCase("WebView0123456789abcdef0123456789abcdef12345-nosecurity-nocertcheck", true)]
         [TestCase("MyAppData", false, Description = "A folder that the control did not generate is never deleted")]
         [TestCase("WebView", false)]
@@ -100,7 +92,7 @@ namespace Tests.WebView {
 
         [Test(Description = "The suffixes that the environments use are the ones the stale folder cleanup knows")]
         public void CleanupKnowsEverySuffix() {
-            foreach (var key in new[] { Plain, NoSecurity, NoCertCheck, Both }) {
+            foreach (var key in new[] { Plain, NoCertCheck }) {
                 Assert.IsTrue(WinBrowser.IsGeneratedCacheFolderName("WebView0123456789abcdef0123456789abcdef1" + WinBrowser.GetFolderSuffix(key)), WinBrowser.GetFolderSuffix(key));
             }
         }

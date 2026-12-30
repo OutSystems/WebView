@@ -50,9 +50,10 @@ Things that behave differently or are not available (yet):
   so prefer the async variants. A wait whose view is disposed meanwhile throws `ObjectDisposedException`.
 * **macOS:** `BeforeResourceLoad` is not raised for `http(s)` requests: they cannot be intercepted by WKWebView (so ReactView's `ExternalResourceRequested` never fires).
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
-* `IsSecurityDisabled` turns off the same origin policy for the whole view (`--disable-web-security` with WebView2, its own browser process; WebKit's
-  equivalent on macOS): cross origin `fetch`/XHR work without CORS headers and cross origin images do not taint canvases. The CefGlue based control did
-  not disable web security: it only added CORS headers to the `http(s)` fonts, stylesheets and frames. ReactView sets it on all its views. It must be set
+* `IsSecurityDisabled`: on Windows the `http(s)` fonts and stylesheets of other origins are fetched by the control and served with `Access-Control-Allow-Origin: *`
+  (the same origin policy of the browser stays on; frames, scripts and `fetch`/XHR of the page are not changed). On macOS it turns off the same origin policy
+  for the whole view (WebKit's private `_setWebSecurityEnabled:`), because WKWebView cannot intercept `http(s)` requests: cross origin `fetch`/XHR work without CORS headers
+  and cross origin images do not taint canvases. ReactView sets it on all its views. It must be set
   before the browser is initialized. Without it, such requests fail (WebKit's generic `Load failed` error).
 * `ResourceHandler.Redirect` to an `http(s)` url: WebView2 is answered a redirect (302) and loads the target itself (its cookies, its proxy, the origin
   of the target). WKWebView does not follow redirects of custom schemes, so there the target is fetched (`HttpClient`, with the `ProxyAuthentication`
@@ -94,8 +95,8 @@ page console output, failed `fetch`/XHR requests with their url, unhandled async
 
 The `WebViewControl-Avalonia-RemoteDebugSupport` and `WebViewControl-WPF-RemoteDebugSupport` packages (configuration `ReleaseAvaloniaRemoteDebugSupport`, which defines `REMOTE_DEBUG_SUPPORT`) read the
 `WEBVIEW_REMOTE_DEBUGGING_PORT` environment variable and pass `--remote-debugging-port` to WebView2, so a Chrome DevTools Protocol client (Edge, Chrome, the Chrome debugger adapter...) can attach
-at `http://localhost:<port>`. Every browser process has its own port, and the views with web security disabled (`IsSecurityDisabled`) or ignoring certificate
-errors get their own browser process: the port is used as is for the plain views, +1 without web security, +2 ignoring certificate errors and +3 for both (the `WEBVIEW_NATIVE_TRACE=1` trace prints the
+at `http://localhost:<port>`. Every browser process has its own port, and the views ignoring certificate
+errors get their own browser process: the port is used as is for the plain views and +1 for the ones ignoring certificate errors (the `WEBVIEW_NATIVE_TRACE=1` trace prints the
 port of each one). A `remote-debugging-port` switch added with `GlobalSettings.AddCommandLineSwitch` takes precedence. Not available on macOS: WKWebView has no CDP (use Safari's Web Inspector).
 Written for WebView2, not yet run on Windows.
 
@@ -105,9 +106,10 @@ Written for WebView2, not yet run on Windows.
 * `embedded://`, `custom://` and `local://` are registered as custom schemes of the WebView2 environment and served through `WebResourceRequested`
   (same pipeline and CORS headers as macOS). A redirect to an `http(s)` url is answered with a 302 that WebView2 follows itself, unlike on macOS
   (see `ResourceHandler.Redirect` above).
-* `IsSecurityDisabled` becomes `--disable-web-security`, which applies to a whole browser process: the views that disable it (and the ones that set
-  `IgnoreCertificateErrors`, whose decisions WebView2 remembers per profile) get their own environment and user data folder (suffixed `-nosecurity` / `-nocertcheck`), so
-  they do not affect the other views. The values are read when the view is created.
+* `IsSecurityDisabled` is read for each request: an `http(s)` font or stylesheet that the application did not serve is fetched by the control (system proxy, no cookies,
+  30 s timeout) and answered with `Access-Control-Allow-Origin: *`; if the fetch fails the browser loads it itself. Frames cannot be told apart from the main document
+  in WebView2, so they are not handled. The views that set `IgnoreCertificateErrors` (whose decisions WebView2 remembers per profile) get their own environment and
+  user data folder (suffixed `-nocertcheck`), so they do not affect the other views. The value is read when the view is created.
   `GlobalSettings.AddCommandLineSwitch` switches are passed to the browser process. With `PersistCache = false`, `CachePath` is the user data folder: it is deleted on exit
   (what is still locked then is deleted by the next run, for the folders with the generated name only). With `PersistCache = true` the folder is
   `%LOCALAPPDATA%\WebViewControl\<application>` and `CachePath` is not used.

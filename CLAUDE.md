@@ -32,7 +32,7 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
 ## Rules that are easy to break
 
 - **A file used by both UI frameworks must not use Avalonia or WPF types.** The WPF project compiles the whole Avalonia folder except what it excludes by hand
-  (`Mac/**`, `BaseControl.cs`, `WebView.Avalonia.cs`, `ResourcesManager.Avalonia.cs`, `Native/NativeBrowserHost.cs`, `Properties/**`). A new framework-specific file has to
+  (`Mac/**`, `BaseControl.cs`, `WebView.Avalonia.cs`, `ResourcesManager.Avalonia.cs`, `AssemblyLoader.NETCore.cs` (WPF has its own `AssemblyLoader.Wpf.cs`, with `Assembly.LoadFile`), `Native/NativeBrowserHost.cs`, `Properties/**`). A new framework-specific file has to
   be added to that list. Framework differences go in the `WebView.Avalonia.cs` / `WebView.Wpf.cs` partials (for example the `ForwardExceptionExtra` hook), not in `#if WPF`
   in shared files (`Native/UIThread.cs` is the one exception; a backend that only one framework has, like macOS, is selected in that project's `NativeBrowserFactory.*.cs` partial, which the other project excludes). Check both projects after a shared change.
 - **The page is not trusted.** The check in `NativeBridge.js` that only the top frame is bridged is not security: a frame can skip it. The native side decides
@@ -42,8 +42,8 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
   The bridge itself (registered objects, script results) only runs in the top frame.
 - **Completions run once.** A deferral, an Objective-C completion block or a resource request must be completed exactly once, whatever the handler of the application
   does (use `Native/OnceOnly.cs`), and never touched after the view is disposed.
-- **Windows environments.** One WebView2 environment (browser process and user data folder) exists per combination of "web security disabled" and "ignore certificate
-  errors" (folder suffixes `-nosecurity`, `-nocertcheck`): both are decided when the view is created. A failed environment must not be cached.
+- **Windows environments.** One WebView2 environment (browser process and user data folder) exists per value of "ignore certificate
+  errors" (folder suffix `-nocertcheck`): it is decided when the view is created. `--disable-web-security` is never passed (`IsSecurityDisabled` adds CORS headers, see `Native/CorsResourceFetcher.cs`). A failed environment must not be cached.
 - **Scripts only run in the main frame.** The `EvaluateScript*`, `ExecuteScript*` and `...InFrame` methods throw `NotSupportedException` for a named frame.
 - **WPF supports one UI thread** (`UIThread.Capture` refuses a view created in another one).
 - Disposal: abort the pending scripts as soon as it starts (`InnerDispose`), or a pending call that awaits a script never ends.

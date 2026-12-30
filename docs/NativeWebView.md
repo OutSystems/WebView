@@ -232,7 +232,7 @@ still attaches the inspector.
 
 | Feature (WebViewControl API) | Implementation |
 |---|---|
-| `IsSecurityDisabled` | `WKPreferences._setWebSecurityEnabled:NO` at creation. Cross-origin `fetch`/XHR work without CORS, cross-origin images do not taint canvases. Must be set before the browser is created. |
+| `IsSecurityDisabled` | `WKPreferences._setWebSecurityEnabled:NO` at creation. Cross-origin `fetch`/XHR work without CORS, cross-origin images do not taint canvases. Must be set before the browser is created. On Windows web security stays on: `http(s)` fonts and stylesheets are fetched by the control and served with `Access-Control-Allow-Origin: *`. |
 | `AllowDeveloperTools`, `ShowDeveloperTools`, F12 | See [4.7](#47-developer-tools). `CloseDeveloperTools` calls `_inspector.close`. |
 | `ZoomPercentage` | `WKWebView.pageZoom` (1 = 100%). |
 | `Settings.UserAgent` | `customUserAgent`. |
