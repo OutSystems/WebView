@@ -74,6 +74,9 @@ Things that behave differently or are not available (yet):
 * Keyboard events go directly to the native view (they do not pass through Avalonia). While keyboard input is disabled (`IsKeyboardInputDisabled`) the page discards them.
 * `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` are accepted but ignored on every OS. On macOS the command line switches and `CachePath` are ignored too (WKWebView controls
   its storage location; with `PersistCache = false` a non persistent store shared by all the views is used); on Windows the switches are passed to the browser process and `CachePath` is the user data folder (see below).
+* The values exchanged with javascript are plain json (`System.Text.Json`), without the markers and references of the CefGlue based control: a `DateTime` arrives as its
+  ISO text and a `byte[]` as Base64 text (not a `Date` / `Uint8Array`), a `Date` returned by `EvaluateScript<object>` is a string, an object that is referenced twice
+  is sent twice, and a back reference (a parent link) is `null`. Send dates as epoch numbers (as the Studio views do) and convert them in the page.
 * `Settings.UserAgent` and `EnableVideoAutoplay` are applied on a best-effort basis (not covered by checks); `ZoomPercentage` maps to `WKWebView.pageZoom` on macOS.
   `BackgroundColor` is what a view shows until its page paints its first frame: on macOS a view with another color than white does not draw its own white background and its host is painted with
   the color found around it, on Windows it is the `DefaultBackgroundColor` of WebView2 and the color of the host window (see `Native/NativeBackground.cs`).
