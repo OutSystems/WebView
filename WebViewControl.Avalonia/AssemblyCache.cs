@@ -50,10 +50,10 @@ namespace WebViewControl {
                 if (assembly == null) {
                     try {
                         // try loading the assembly from a file named AssemblyName.dll (or AssemblyName-AssemblyVersion.dll if
-                        // a version was provided)
-                        var fileName = $"{assemblyName}{(assemblyVersion == null ? "" : $"-{assemblyVersion}")}.dll";
-                        var assemblyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
-                        assembly = AssemblyLoader.LoadAssembly(assemblyPath);
+                        // a version was provided), in the folder of the application and nowhere else: the url comes from a page
+                        if (TryGetAssemblyPath(AppDomain.CurrentDomain.BaseDirectory, assemblyName, assemblyVersion, out var assemblyPath)) {
+                            assembly = AssemblyLoader.LoadAssembly(assemblyPath);
+                        }
                     } catch (IOException) { 
                         // ignore
                     }
@@ -70,6 +70,41 @@ namespace WebViewControl {
                 throw new InvalidOperationException("Could not find assembly for: " + resourceUrl);
             }
             return assembly;
+        }
+
+        /// <summary>
+        /// The file of an assembly that is looked for in the folder of the application. The name comes from the url of a resource, so from
+        /// whatever page the view shows: only a plain assembly name is accepted (not a path: <see cref="Path.Combine(string, string)"/> drops
+        /// the folder when the second part is an absolute one), and the file has to be directly in the folder.
+        /// </summary>
+        internal static bool TryGetAssemblyPath(string baseDirectory, string assemblyName, Version assemblyVersion, out string assemblyPath) {
+            assemblyPath = null;
+            if (string.IsNullOrEmpty(baseDirectory) || !IsPlainAssemblyName(assemblyName)) {
+                return false;
+            }
+
+            var fileName = $"{assemblyName}{(assemblyVersion == null ? "" : $"-{assemblyVersion}")}.dll";
+            var folder = Path.GetFullPath(baseDirectory);
+            var path = Path.GetFullPath(Path.Combine(folder, fileName));
+            // (the folder of the file has to be the one of the application, whatever the platform does with the characters of the name)
+            if (!string.Equals(Path.GetDirectoryName(path), folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.Ordinal)) {
+                return false;
+            }
+
+            assemblyPath = path;
+            return true;
+        }
+
+        private static bool IsPlainAssemblyName(string name) {
+            if (string.IsNullOrEmpty(name) || name.Length > 200 || name.Contains("..")) {
+                return false;
+            }
+            foreach (var character in name) {
+                if (!char.IsLetterOrDigit(character) && character != '.' && character != '_') {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private void AddOrReplace(Assembly assembly) {
