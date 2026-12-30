@@ -31,6 +31,7 @@
     <Compile Include="..\WebViewControl.Avalonia\**\*.cs" LinkBase="Shared"
              Exclude="..\WebViewControl.Avalonia\bin\**;..\WebViewControl.Avalonia\obj\**;..\WebViewControl.Avalonia\Properties\**;..\WebViewControl.Avalonia\Mac\**;
                       ..\WebViewControl.Avalonia\BaseControl.cs;..\WebViewControl.Avalonia\WebView.Avalonia.cs;..\WebViewControl.Avalonia\ResourcesManager.Avalonia.cs;
+                      ..\WebViewControl.Avalonia\AssemblyLoader.NETCore.cs;
                       ..\WebViewControl.Avalonia\Native\NativeBrowserHost.cs;..\WebViewControl.Avalonia\Native\NativeBrowserFactory.Avalonia.cs" />
     <EmbeddedResource Include="..\WebViewControl.Avalonia\Resources\NativeBridge.js" LogicalName="WebViewControl.Native.NativeBridge.js" Link="Shared\Resources\NativeBridge.js" />
   </ItemGroup>
