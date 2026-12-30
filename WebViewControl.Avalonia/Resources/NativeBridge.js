@@ -253,6 +253,7 @@
     var MESSAGE = "__rvFrameFlags";
     var ASK = "__rvFrameFlagsAsk";
     var COMMAND = "__rvEditCommand";
+    var ERROR = "__rvFrameError";
     var flags = { keyboard: false, contextMenu: false, fileDialogs: false };
 
     function forward() {
@@ -331,6 +332,27 @@
         } catch (e) {
             // ignore
         }
+
+        // The uncaught errors of a frame are handed to the top frame (the bridge only runs there), with the name of the frame.
+        // Same notice as the one that the top frame ignores (see the uncaught errors below).
+        var frameBenignError = /^ResizeObserver loop (limit exceeded|completed with undelivered notifications)/;
+        window.addEventListener("error", function (e) {
+            var error = e.error;
+            if (!error && frameBenignError.test(e.message || "")) {
+                return;
+            }
+            try {
+                window.top.postMessage({
+                    t: ERROR,
+                    frame: String(window.name || ""),
+                    message: String((error && error.message) || e.message || "Uncaught error"),
+                    name: String((error && error.name) || "Error"),
+                    stack: String((error && error.stack) || "")
+                }, "*");
+            } catch (err) {
+                // ignore
+            }
+        });
     }
 
     ["keydown", "keypress", "keyup"].forEach(function (type) {
@@ -630,6 +652,26 @@
             line: e.lineno || 0,
             col: e.colno || 0
         });
+    });
+
+    // The uncaught errors of the frames (sent by the first block of this file) are reported like the ones of the top frame, with the frame name.
+    // The page is not trusted: only the shape is checked here, and the native side limits what it takes.
+    window.addEventListener("message", function (e) {
+        var data = e.data;
+        if (!data || typeof data !== "object" || data.t !== "__rvFrameError" || !e.source || e.source === window) {
+            return;
+        }
+        try {
+            if (e.source.top !== window) {
+                return; // not a frame of this page
+            }
+        } catch (err) {
+            return;
+        }
+        if (typeof data.message !== "string" || typeof data.name !== "string" || typeof data.stack !== "string" || typeof data.frame !== "string") {
+            return;
+        }
+        post({ t: "jserr", frame: data.frame, message: data.message, name: data.name, stack: data.stack });
     });
 
     // ---- input ---------------------------------------------------------------------------------------------------

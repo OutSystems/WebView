@@ -137,7 +137,7 @@ that page loaders already used:
 * `window[name].method(...args)`: a proxy created by `__rv.defineObject`; every call posts `{t:'call'}` and returns a promise.
   Methods are the public instance methods of the registered .NET object, with the first letter in lower case.
 * Page to native messages (`t`): `ctx` (JS context ready), `call`, `bind`, `res` (result of a script run by native), `jserr`
-  (uncaught error; unhandled promise rejections are not reported, as with cef, so the application's own handler is the only report), `console` (trace only), `f12`,
+  (uncaught error, also of the frames: a frame hands its errors to the top frame with `postMessage` and they come with the frame name, `UnhandledAsyncExceptionEventArgs.FrameName`; unhandled promise rejections are not reported, as with cef, so the application's own handler is the only report), `console` (trace only), `f12`,
   `filedrag` (files are being dragged over the page, with their count; also from frames), `filedrop` (the dropped files, Windows only) and `fileAccept`
   (the accept attribute of the file input that was clicked, macOS only). Only the top document can call the registered objects: the native side ignores such
   messages from other frames (the check in the page is not enough, a frame can skip it).

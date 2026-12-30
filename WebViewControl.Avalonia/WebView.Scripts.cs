@@ -444,7 +444,9 @@ namespace WebViewControl {
                         HandleScriptResult(message);
                         break;
                     case "jserr":
-                        ForwardUnhandledAsyncException(CreateJavascriptException(Text("name"), Text("message"), Text("stack"), null), frameName: string.Empty);
+                        // "frame" is only sent for an error of a frame: it is the name that the page gave to the frame (a name of the page, so limited)
+                        var errorFrameName = Text("frame");
+                        ForwardUnhandledAsyncException(CreateJavascriptException(Text("name"), Text("message"), Text("stack"), null), frameName: errorFrameName.Length > 200 ? errorFrameName.Substring(0, 200) : errorFrameName);
                         break;
                     case "f12":
                         if (AllowDeveloperTools) {

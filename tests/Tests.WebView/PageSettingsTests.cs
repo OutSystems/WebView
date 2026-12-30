@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
 
@@ -48,6 +49,33 @@ namespace Tests.WebView {
                 Assert.IsTrue(await Prevented(
                     "var e = new MouseEvent('click', { bubbles: true, cancelable: true }); document.getElementById('file').dispatchEvent(e); return e.defaultPrevented;"));
             });
+        }
+
+        [Test(Description = "An uncaught error of a frame is reported with the name of the frame, the one of the page with an empty name")]
+        public async Task UncaughtErrorsOfFramesAreReportedWithTheFrameName() {
+            var reported = new TaskCompletionSource<(string message, string frame)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var all = new System.Collections.Concurrent.ConcurrentBag<(string message, string frame)>();
+
+            await WithUnhandledExceptionHandling(async () => {
+                TargetView.UnhandledAsyncException += OnError;
+                void OnError(WebViewControl.UnhandledAsyncExceptionEventArgs e) {
+                    all.Add((e.Exception.Message, e.FrameName));
+                    if (e.FrameName == "child") { // (the browser may hide the details of the error of a frame: "Script error.")
+                        reported.TrySetResult((e.Exception.Message, e.FrameName));
+                    }
+                }
+
+                await Load("<html><body><iframe name='child' srcdoc=\"<script>setTimeout(function () { throw new Error('from the frame'); }, 0);</script>\"></iframe>" +
+                           "<script>setTimeout(function () { throw new Error('from the page'); }, 0);</script></body></html>");
+
+                for (var i = 0; i < 100 && !(all.Any(e => e.frame == "child") && all.Any(e => e.message.Contains("from the page"))); i++) {
+                    await Task.Delay(100);
+                }
+                TargetView.UnhandledAsyncException -= OnError;
+                Assert.IsTrue(reported.Task.IsCompleted, "the error of the frame was not reported");
+                Assert.AreEqual("child", reported.Task.Result.frame);
+                Assert.IsTrue(all.Any(e => e.message.Contains("from the page") && e.frame == string.Empty), "the error of the page is reported without a frame name");
+            }, exception => true);
         }
 
         [Test(Description = "The state of the page is readable from a thread that is not the UI thread, without waiting for it")]
