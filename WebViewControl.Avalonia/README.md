@@ -51,10 +51,10 @@ Things that behave differently or are not available (yet):
 * **macOS:** `BeforeResourceLoad` is not raised for `http(s)` requests: they cannot be intercepted by WKWebView (so ReactView's `ExternalResourceRequested` never fires).
   Content that the application needs to serve itself must use one of the custom schemes (e.g. `CustomResourceRequested`).
 * `IsSecurityDisabled`: on Windows the `http(s)` fonts and stylesheets of other origins are fetched by the control and served with `Access-Control-Allow-Origin: *`
-  (the same origin policy of the browser stays on; frames, scripts and `fetch`/XHR of the page are not changed). On macOS it turns off the same origin policy
-  for the whole view (WebKit's private `_setWebSecurityEnabled:`), because WKWebView cannot intercept `http(s)` requests: cross origin `fetch`/XHR work without CORS headers
-  and cross origin images do not taint canvases. ReactView sets it on all its views. It must be set
-  before the browser is initialized. Without it, such requests fail (WebKit's generic `Load failed` error).
+  (the same origin policy of the browser stays on; frames, scripts and `fetch`/XHR of the page are not changed). On macOS it has no effect: WKWebView cannot intercept `http(s)` requests to add the header, and turning
+  the same origin policy off (WebKit's private `_setWebSecurityEnabled:`, which this control no longer calls) lets a frame of another origin reach `window.top` and call the
+  registered objects. A page that needs a cross origin request must get the CORS header from the server. ReactView sets it on all its views. It must be set
+  before the browser is initialized. Such cross origin requests fail on macOS (WebKit's generic `Load failed` error).
 * `ResourceHandler.Redirect` to an `http(s)` url: WebView2 is answered a redirect (302) and loads the target itself (its cookies, its proxy, the origin
   of the target). WKWebView does not follow redirects of custom schemes, so there the target is fetched (`HttpClient`, with the `ProxyAuthentication`
   of the view and its certificate policy, without its cookies) and served in place of the requested url, which the page keeps; a target that answers an

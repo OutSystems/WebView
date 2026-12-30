@@ -165,10 +165,6 @@ namespace WebViewControl.Native.Mac {
                 // window.open is reported to the owner (PopupOpening) also when a script calls it without a user gesture, as WebView2 does: by default
                 // WebKit drops it without asking the UI delegate. No window is ever created (see MacBridgeClass.CreateWebView).
                 Send(preferences, Sel("setJavaScriptCanOpenWindowsAutomatically:"), (byte)1);
-                if (IsWebSecurityDisabled && RespondsTo(preferences, "_setWebSecurityEnabled:")) {
-                    // IsSecurityDisabled: the same origin policy is off for this view
-                    Send(preferences, Sel("_setWebSecurityEnabled:"), (byte)0);
-                }
 
                 webView = MacWebViewClass.CreateInstance(this, new CGRect(0, 0, width, height), configuration);
             } finally {
@@ -407,6 +403,10 @@ namespace WebViewControl.Native.Mac {
             }
         }
 
+        /// <summary>
+        /// Has no effect on macOS: the same origin policy is never turned off. With it off a frame of another origin can reach <c>window.top</c> and call the
+        /// registered objects (the bridge only sees that the message came from the main frame), and WKWebView cannot answer the http(s) requests with CORS headers instead.
+        /// </summary>
         public bool IsWebSecurityDisabled { get; set; }
 
         public bool AreDeveloperToolsAllowed {

@@ -253,7 +253,8 @@ namespace WebViewControl {
         public void GoForward() => RunInUI(() => browser.GoForward());
 
         /// <summary>
-        /// Disables the same origin policy of the pages (cross origin requests are allowed). Must be set before the browser is initialized.
+        /// On Windows the http(s) fonts and stylesheets of other origins are served with a CORS header (the same origin policy of the browser stays on).
+        /// On macOS it has no effect: the same origin policy is never turned off, because a frame of another origin could then call the registered objects.
         /// </summary>
         public bool IsSecurityDisabled {
             get => browser.IsWebSecurityDisabled;
