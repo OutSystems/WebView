@@ -388,7 +388,7 @@ namespace WebViewControl.Native.Win {
                 allowSingleSignOnUsingOSPrimaryAccount: false,
                 customSchemeRegistrations: registrations);
 
-            // the browser process of an environment is tied to its user data folder: the views without web security have their own
+            // the browser process of an environment is tied to its user data folder: the views that ignore certificate errors have their own
             var folderSuffix = GetFolderSuffix(key);
             string userDataFolder;
             if (settings.PersistCache) {
@@ -789,6 +789,9 @@ namespace WebViewControl.Native.Win {
                 });
             }, CancellationToken.None, TaskContinuationOptions.NotOnCanceled, TaskScheduler.Default);
         }
+
+        /// <summary>Calls a Chrome DevTools Protocol method and returns its result (for the tests: a real user gesture can only be made through the protocol).</summary>
+        internal Task<string> CallProtocolAsync(string method, string parametersJson) => core.CallDevToolsProtocolMethodAsync(method, parametersJson);
 
         private void CallProtocol(string method, string parametersJson) {
             core.CallDevToolsProtocolMethodAsync(method, parametersJson).ContinueWith(t => RunOnUIThread(() => ReportError(t.Exception)), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);

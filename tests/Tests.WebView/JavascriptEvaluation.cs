@@ -321,6 +321,38 @@ namespace Tests.WebView {
             });
         }
 
+        [Test(Description = "WebView2: a reload asked once the web view is created again, before its page is loaded (the application did not ask for one before), loads the page that was shown and not the blank one")]
+        public async Task ReloadOfTheNewWebViewBeforeItsPageLoadedLoadsThePageAgain() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await LoadEmbeddedPage();
+
+                // the handler of the termination does nothing: no reload is pending, so the new web view stays on the blank page until the application reloads
+                // (the page is only loaded again by that reload: when it reloads the blank page the test fails because the page is never loaded)
+                await EndBrowserProcess(onTermination: _ => { }, onLastInitialized: () => TargetView.Reload());
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
+            });
+        }
+
+        [Test(Description = "WebView2: the confirmation of leaving a page that has a beforeunload handler is accepted when the application does not handle dialogs, so its navigation is not lost")]
+        public async Task NavigationLeavesAPageWithABeforeUnloadHandlerWhenDialogsAreNotHandled() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                await Load("<html><body>before<script>window.addEventListener('beforeunload', function (e) { e.preventDefault(); e.returnValue = ''; });</script></body></html>");
+
+                // the page only shows the confirmation after the user interacted with it (a script cannot make that gesture)
+                var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+                foreach (var type in new[] { "mousePressed", "mouseReleased" }) {
+                    await browser.CallProtocolAsync("Input.dispatchMouseEvent", $"{{\"type\":\"{type}\",\"x\":5,\"y\":5,\"button\":\"left\",\"clickCount\":1}}");
+                }
+
+                var navigated = WaitForNavigation();
+                TargetView.LoadHtml("<html><body>after</body></html>");
+                await WaitFor(navigated, "The navigation was cancelled by the confirmation of leaving the page (Navigated was not raised)");
+                Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+            });
+        }
+
         private const string EmbeddedPageTextScript = "return document.documentElement.innerText";
 
         // the document of the page may not have a body yet
@@ -334,10 +366,11 @@ namespace Tests.WebView {
 
         /// <summary>
         /// Ends the browser process of the view <paramref name="terminations"/> times (the web view created after each one is ended as soon as it is
-        /// initialized, but the last) and waits for the last new web view to be initialized and to load a page. <paramref name="onTermination"/> runs
+        /// initialized, but the last) and waits for the last new web view to be initialized and to load a page. <paramref name="onLastInitialized"/> runs when the
+        /// last one is initialized, before its page is loaded. <paramref name="onTermination"/> runs
         /// in the handler of each termination (with its number, from 1), as the application would react to it, while the web view of the ended process is dead.
         /// </summary>
-        private async Task EndBrowserProcess(Action<int> onTermination, int terminations = 1) {
+        private async Task EndBrowserProcess(Action<int> onTermination, int terminations = 1, Action onLastInitialized = null) {
             var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
             var processId = browser.BrowserProcessId;
             Assert.AreNotEqual(0u, processId);
@@ -354,6 +387,7 @@ namespace Tests.WebView {
                     addressesWhenKilledAgain.Add(browser.Address);
                     System.Diagnostics.Process.GetProcessById((int) browser.BrowserProcessId).Kill();
                 } else {
+                    onLastInitialized?.Invoke(); // (the web view is initialized, its page is not loaded yet)
                     lastInitialized.TrySetResult(true);
                 }
             }
