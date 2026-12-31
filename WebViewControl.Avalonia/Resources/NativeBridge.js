@@ -52,6 +52,228 @@
     });
 })();
 
+// WebKit applies none of the rules of a stylesheet until all its @import rules have loaded or failed, Chromium applies them at once and adds the
+// imported rules when they come. A theme that imports a slow or missing file is shown without any of its rules for the time of that request (the UI
+// editor of ODC Studio showed its widgets with the default look until the import of a theme came back 404 from the server). The @import rules of a
+// <style> are moved to <style> elements of their own, just before it: the rest of the sheet applies at once, as in Chromium.
+// The cascade stays the same: the imported rules still come right before the rules of the sheet (the <style> elements of its imports are put back
+// right before it when something is inserted between them or it is moved), the @layer statements that come before the imports move with them (the
+// order of the layers stays the same), and the <style> elements of the imports follow the sheet: its media, title and nonce attributes and whether
+// it is disabled. When the page does not let them apply (a content security policy that only allows the text of the sheet), the imports are put
+// back in the sheet, which then waits for them as before. The rules are taken from the sheet WebKit parsed, so the text is not parsed here, and the
+// text of the <style> is left as it is: what differs for the page is that the sheet does not list its @import rules (they are in the sheets of the
+// <style> elements before it), so the indexes of its rules are shifted by them, and document.styleSheets has these sheets too.
+// Only the <style> elements of the document are handled: a <link> stylesheet that imports, the <style> of a shadow root and an @import added with
+// insertRule are left as they are. WebKit only (window.webkit.messageHandlers is only there in WKWebView), in every frame.
+(function () {
+    if (!(window.webkit && window.webkit.messageHandlers) || typeof MutationObserver === "undefined" || typeof WeakMap === "undefined") {
+        return;
+    }
+
+    var splitAttribute = "data-native-split-import";
+    var followedAttributes = ["media", "title"];
+    // style element -> { sheet: the sheet the rules were moved out of, splits: the <style> elements that hold them, in order }
+    // (WebKit parses the text again into another sheet when the style element is moved or comes back in the document, so a sheet is only split once)
+    var splitImportsOf = new WeakMap();
+    var stylesWithSplitImports = [];
+
+    var isImport = function (rule) { return rule.type === 3; /* CSSRule.IMPORT_RULE */ };
+    var isLayerStatement = function (rule) { return typeof CSSLayerStatementRule !== "undefined" && rule instanceof CSSLayerStatementRule; };
+
+    var detach = function (elements) {
+        elements.forEach(function (element) { if (element.parentNode) { element.parentNode.removeChild(element); } });
+    };
+
+    var forget = function (style) {
+        var entry = splitImportsOf.get(style);
+        if (entry) {
+            splitImportsOf.delete(style);
+            var index = stylesWithSplitImports.indexOf(style);
+            if (index >= 0) {
+                stylesWithSplitImports.splice(index, 1); // not there when its split was undone
+            }
+            detach(entry.splits);
+        }
+    };
+
+    var followDisabled = function (style, entry) {
+        var disabled = !!(entry.sheet && entry.sheet.disabled);
+        entry.splits.forEach(function (split) {
+            if (split.sheet && split.sheet.disabled !== disabled) {
+                split.sheet.disabled = disabled;
+            }
+        });
+    };
+
+    var stylesheetSelector = "style, link[rel~=stylesheet i]";
+
+    // a node that adds no stylesheet (a comment, a text, a meta) between the splits and their style element changes nothing in the cascade
+    var holdsStylesheet = function (node) {
+        return node.nodeType === Node.ELEMENT_NODE && (node.matches(stylesheetSelector) || !!node.querySelector(stylesheetSelector));
+    };
+
+    // the <style> elements of the rules moved out of a style element come right before it, in their order, with no other stylesheet between
+    // them, and follow its state. They are moved only when they have to be: WebKit parses a moved style element again and fetches its imports again
+    var attach = function (style, entry) {
+        var sibling = style.previousSibling;
+        var isInPlace = true;
+        for (var i = entry.splits.length - 1; i >= 0 && isInPlace; i--) {
+            while (sibling && sibling !== entry.splits[i] && !holdsStylesheet(sibling)) {
+                sibling = sibling.previousSibling;
+            }
+            isInPlace = sibling === entry.splits[i];
+            sibling = sibling && sibling.previousSibling;
+        }
+        if (!isInPlace) {
+            entry.splits.forEach(function (split) { style.parentNode.insertBefore(split, style); });
+        }
+        followDisabled(style, entry);
+    };
+
+    var createSplit = function (style, text) {
+        var split = style.ownerDocument.createElement("style");
+        split.setAttribute(splitAttribute, "");
+        followedAttributes.forEach(function (name) {
+            if (style.hasAttribute(name)) {
+                split.setAttribute(name, style.getAttribute(name));
+            }
+        });
+        if (style.nonce) {
+            split.setAttribute("nonce", style.nonce); // the attribute is hidden once the element is in the document, the property keeps it
+        }
+        split.textContent = text;
+        return split;
+    };
+
+    var splitImports = function (style) {
+        if (style.hasAttribute(splitAttribute) || !style.isConnected) {
+            return;
+        }
+        var sheet = style.sheet;
+        var entry = splitImportsOf.get(style);
+        if (entry && entry.sheet === sheet) {
+            return; // already split
+        }
+        // the text changed: the rules moved out of the previous sheet are not the ones of this one
+        forget(style);
+
+        var rules;
+        try {
+            rules = sheet ? sheet.cssRules : null;
+        } catch (e) {
+            return; // not readable
+        }
+        if (!rules) {
+            return;
+        }
+
+        // the @import rules come before any other rule but the @layer statements (@charset is not a rule of the sheet): the rules up to the
+        // last import are moved, the @layer statements among them too
+        var lastImport = -1;
+        for (var i = 0; i < rules.length && (isImport(rules[i]) || isLayerStatement(rules[i])); i++) {
+            if (isImport(rules[i])) {
+                lastImport = i;
+            }
+        }
+        if (lastImport < 0) {
+            return;
+        }
+
+        var texts = [];
+        for (var j = 0; j <= lastImport; j++) {
+            texts.push(rules[j].cssText);
+        }
+        entry = { sheet: sheet, splits: texts.map(function (text) { return createSplit(style, text); }) };
+        for (var k = lastImport; k >= 0; k--) {
+            sheet.deleteRule(k);
+        }
+        splitImportsOf.set(style, entry);
+        attach(style, entry);
+
+        if (entry.splits.some(function (split) { return !split.sheet; })) {
+            // not allowed to apply (content security policy): the rules go back to the sheet, which is left as it is from now on
+            detach(entry.splits);
+            entry.splits = [];
+            for (var m = texts.length - 1; m >= 0; m--) {
+                sheet.insertRule(texts[m], 0);
+            }
+        } else {
+            stylesWithSplitImports.push(style);
+        }
+    };
+
+    var forEachStyle = function (node, action) {
+        if (node.nodeName === "STYLE") {
+            action(node);
+        } else if (node.firstElementChild && node.getElementsByTagName) {
+            Array.prototype.forEach.call(node.getElementsByTagName("style"), action);
+        }
+    };
+
+    // disabling a sheet (style.disabled, style.sheet.disabled) disables the sheets of its imports too
+    var followDisabledOf = function (prototype, styleOf) {
+        var descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, "disabled");
+        if (!descriptor || !descriptor.set) {
+            return;
+        }
+        Object.defineProperty(prototype, "disabled", {
+            configurable: true,
+            enumerable: descriptor.enumerable,
+            get: descriptor.get,
+            set: function (value) {
+                descriptor.set.call(this, value);
+                var style = styleOf(this);
+                var entry = style && splitImportsOf.get(style);
+                if (entry) {
+                    followDisabled(style, entry);
+                }
+            }
+        });
+    };
+    followDisabledOf(window.HTMLStyleElement && HTMLStyleElement.prototype, function (style) { return style; });
+    followDisabledOf(window.StyleSheet && StyleSheet.prototype, function (sheet) { return sheet.ownerNode; }); // CSSStyleSheet inherits it
+
+    new MutationObserver(function (mutations) {
+        mutations.forEach(function (mutation) {
+            var target = mutation.target;
+            if (mutation.type === "attributes") {
+                var entry = splitImportsOf.get(target);
+                if (entry) {
+                    entry.splits.forEach(function (split) {
+                        if (target.hasAttribute(mutation.attributeName)) {
+                            split.setAttribute(mutation.attributeName, target.getAttribute(mutation.attributeName));
+                        } else {
+                            split.removeAttribute(mutation.attributeName);
+                        }
+                    });
+                }
+            } else if (mutation.type === "characterData") {
+                if (target.parentNode && target.parentNode.nodeName === "STYLE") {
+                    splitImports(target.parentNode); // its text was changed in place
+                }
+            } else if (target.nodeName === "STYLE") {
+                splitImports(target); // its text was added or replaced
+            } else {
+                Array.prototype.forEach.call(mutation.removedNodes, function (node) {
+                    forEachStyle(node, function (style) {
+                        if (!style.isConnected) {
+                            forget(style);
+                        }
+                    });
+                });
+                Array.prototype.forEach.call(mutation.addedNodes, function (node) { forEachStyle(node, splitImports); });
+            }
+        });
+        stylesWithSplitImports.slice().forEach(function (style) {
+            if (style.isConnected) {
+                attach(style, splitImportsOf.get(style));
+            } else {
+                forget(style);
+            }
+        });
+    }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: followedAttributes });
+})();
+
 // A file dropped on a page that does not handle it replaces the page with the file. The pages of the applications handle the drops they want
 // (the drop is cancelled), so what reaches the window uncancelled is dropped on nothing, apart from the file inputs, which take their files from it.
 (function () {
