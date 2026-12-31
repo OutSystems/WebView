@@ -264,6 +264,32 @@ namespace Tests.WebView {
             });
         }
 
+        [TestCase(0)]
+        [TestCase(300)]
+        [Test(Description = "A script executed without waiting for its result that cannot be compiled is reported once, also when many scripts follow it")]
+        public async Task ExecutedScriptThatCannotBeCompiledIsReported(int scriptsAfter) {
+            await Run(async () => {
+                var reported = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+                await WithUnhandledExceptionHandling(async () => {
+                    TargetView.ExecuteScript("window.before = 1;");
+                    TargetView.ExecuteScript("return (");
+                    for (var i = 0; i < scriptsAfter; i++) {
+                        TargetView.ExecuteScript("window.after = (window.after || 0) + 1;");
+                    }
+                    // run after all of them: the page has reported on them by then
+                    Assert.AreEqual(scriptsAfter, await TargetView.EvaluateScript<int>("return window.after || 0;"));
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (reported.IsEmpty && DateTime.UtcNow < deadline) {
+                        await Task.Delay(50);
+                    }
+                    await Task.Delay(200);
+                }, e => { reported.Enqueue(e); return true; });
+
+                Assert.AreEqual(1, reported.Count, string.Join(Environment.NewLine, reported));
+                StringAssert.Contains("SyntaxError", reported.Single().ToString());
+            });
+        }
+
         [Test(Description = "WebView2: a view whose browser process ended is created again in a new one, and loads what the handler of the termination loads")]
         public async Task BrowserProcessExitCreatesTheViewAgain() {
             IgnoreUnlessWebView2();
@@ -271,6 +297,52 @@ namespace Tests.WebView {
                 await Load("<html><body>before</body></html>");
                 await EndBrowserProcess(onTermination: _ => TargetView.LoadHtml("<html><body>after</body></html>"));
                 Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Test(Description = "WebView2: what the application asks after the browser process ended, before its end is handled, does not throw, and the page it loads (or reloads) is the one the new web view shows")]
+        public async Task CallsBeforeTheBrowserProcessExitIsHandledDoNotThrow(bool reload) {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                if (reload) {
+                    await LoadEmbeddedPage();
+                } else {
+                    await Load("<html><body>before</body></html>");
+                }
+                var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+                var processId = browser.BrowserProcessId;
+
+                var initializedAgain = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                TargetView.WebViewInitialized += () => initializedAgain.TrySetResult(true);
+                await WithUnhandledExceptionHandling(async () => {
+                    // in the UI thread, where ProcessFailed is posted: it is not handled before these calls, the web view they reach is dead
+                    using (var process = System.Diagnostics.Process.GetProcessById((int) processId)) {
+                        process.Kill();
+                        Assert.IsTrue(process.WaitForExit(10000), "The browser process did not end");
+                    }
+                    Assert.IsTrue(browser.IsCreated, "the end of the browser process should not be handled yet");
+                    browser.Focus();
+                    _ = browser.Address;
+                    _ = browser.Title;
+                    _ = browser.CanGoBack;
+                    _ = browser.CanGoForward;
+                    browser.GoBack();
+                    browser.GoForward();
+                    browser.ZoomFactor = 1.5;
+                    browser.RunScript("1");
+                    if (reload) {
+                        TargetView.Reload();
+                    } else {
+                        TargetView.LoadResource(new ResourceUrl(GetType().Assembly, "Resources", "EmbeddedHtml.html"));
+                    }
+
+                    await WaitFor(initializedAgain.Task, "The web view was not initialized again");
+                }, e => e is RenderProcessCrashedException || e is RenderProcessKilledException);
+
+                Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
+                Assert.AreEqual(1.5, browser.ZoomFactor, "the zoom set meanwhile applies to the new web view");
             });
         }
 

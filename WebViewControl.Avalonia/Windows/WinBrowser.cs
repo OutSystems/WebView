@@ -170,6 +170,8 @@ namespace WebViewControl.Native.Win {
         // the page of the web view whose browser process ended, reloaded in the new web view when the application asked for a reload meanwhile
         private string addressOfEndedBrowser;
         private bool isReloadPending;
+        // a navigation was asked after the browser process ended, before its end was handled: its page is the one to load again
+        private bool navigationAskedOfEndedBrowser;
 
         public WinBrowser(INativeBrowserOwner owner) : base(owner) {
         }
@@ -182,6 +184,25 @@ namespace WebViewControl.Native.Win {
         /// The id of the browser process of the web view, 0 when it is not created (used by the tests that end the process).
         /// </summary>
         internal uint BrowserProcessId => core?.BrowserProcessId ?? 0;
+
+        private uint lastBrowserProcessId;
+
+        // whether the browser process of the web view being created is gone (false when that cannot be told: the failure is then reported)
+        private bool HasBrowserProcessEnded() {
+            if (lastBrowserProcessId == 0) {
+                return false;
+            }
+            try {
+                using var process = System.Diagnostics.Process.GetProcessById((int) lastBrowserProcessId);
+                return process.HasExited;
+            } catch (ArgumentException) {
+                return true; // not running
+            } catch (InvalidOperationException) {
+                return true;
+            } catch (System.ComponentModel.Win32Exception) {
+                return false;
+            }
+        }
 
         /// <summary>
         /// Identifies the web view that is current: what was started with another one (a request, a dialog) belongs to a web view that is gone
@@ -288,6 +309,7 @@ namespace WebViewControl.Native.Win {
                 controller = created;
                 NativeTrace.Write("the WebView2 controller was created");
                 core = controller.CoreWebView2;
+                lastBrowserProcessId = core.BrowserProcessId;
                 await InitializeAsync();
                 if (disposed || id != creationId) {
                     return;
@@ -302,6 +324,12 @@ namespace WebViewControl.Native.Win {
                 if (id != creationId && !disposed) {
                     // replaced by another creation (the browser process ended meanwhile, which released what this one was using): not a failure
                     NativeTrace.Write("the creation of the web view was replaced by another one: " + e.Message);
+                    return;
+                }
+                if (!disposed && e is COMException && core != null && HasBrowserProcessEnded()) {
+                    // the browser process ended while the web view was being set up: its ProcessFailed, which this web view already listens to,
+                    // is posted to the UI thread and creates it again (and keeps the page to reload). Releasing it here would drop that handler.
+                    NativeTrace.Write("the browser process ended while the web view was being created, it is created again when that is handled: " + e.Message);
                     return;
                 }
                 NativeTrace.Write("creating the web view failed: " + e);
@@ -704,24 +732,50 @@ namespace WebViewControl.Native.Win {
             controller.IsVisible = true;
         }
 
+        // ---- the web view of a browser process that ended --------------------------------------------------------------
+
+        // When the browser process ends, WebView2 posts ProcessFailed to the UI thread: until it is handled, the controller and the web view are
+        // still set but dead, and every call on them throws. What the application asks meanwhile (a navigation, a property, the focus) must not
+        // throw because of it: ProcessFailed comes next and creates the web view again (a navigation asked meanwhile is remembered for it).
+
+        private T ReadFromLiveBrowser<T>(Func<T> read, T fallback, string what) {
+            try {
+                return read();
+            } catch (COMException e) {
+                NativeTrace.Write($"{what} could not be read, the browser process ended: {e.Message}");
+                return fallback;
+            }
+        }
+
+        private bool CallLiveBrowser(Action call, string what) {
+            try {
+                call();
+                return true;
+            } catch (COMException e) {
+                NativeTrace.Write($"{what} was not done, the browser process ended: {e.Message}");
+                return false;
+            }
+        }
+
         // ---- state ---------------------------------------------------------------------------------------------------
 
-        public string Address => core?.Source;
+        public string Address => core == null ? null : ReadFromLiveBrowser(() => core.Source, null, "the address");
 
-        public override string Title => core?.DocumentTitle;
+        public override string Title => core == null ? null : ReadFromLiveBrowser(() => core.DocumentTitle, null, "the title");
 
-        public bool CanGoBack => core != null && core.CanGoBack;
+        public bool CanGoBack => core != null && ReadFromLiveBrowser(() => core.CanGoBack, false, "CanGoBack");
 
-        public bool CanGoForward => core != null && core.CanGoForward;
+        public bool CanGoForward => core != null && ReadFromLiveBrowser(() => core.CanGoForward, false, "CanGoForward");
 
         public bool IsLoading => isLoading;
 
         public double ZoomFactor {
-            get => controller?.ZoomFactor ?? zoomFactor;
+            get => controller == null ? zoomFactor : ReadFromLiveBrowser(() => controller.ZoomFactor, zoomFactor, "the zoom");
             set {
                 zoomFactor = value;
                 if (controller != null) {
-                    controller.ZoomFactor = value;
+                    // (the new web view is created with zoomFactor)
+                    CallLiveBrowser(() => controller.ZoomFactor = value, "the zoom");
                 }
             }
         }
@@ -731,7 +785,7 @@ namespace WebViewControl.Native.Win {
             set {
                 allowDeveloperTools = value;
                 if (core != null) {
-                    core.Settings.AreDevToolsEnabled = value;
+                    CallLiveBrowser(() => core.Settings.AreDevToolsEnabled = value, "allowing the developer tools");
                 }
             }
         }
@@ -750,7 +804,12 @@ namespace WebViewControl.Native.Win {
                 // this is the page to show again (the one it replaces is not wanted anymore)
                 addressOfEndedBrowser = url;
             }
-            core.Navigate(url);
+            if (!CallLiveBrowser(() => core.Navigate(url), "the navigation")) {
+                // the page asked for is the one the new web view loads, not the one the dead web view was showing (see RememberPageOfEndedBrowser)
+                addressOfEndedBrowser = url;
+                navigationAskedOfEndedBrowser = true;
+                isReloadPending = true;
+            }
         }
 
         private static bool IsBlankAddress(string address) => string.IsNullOrEmpty(address) || address == UrlHelper.AboutBlankUrl;
@@ -762,27 +821,39 @@ namespace WebViewControl.Native.Win {
                 isReloadPending = addressOfEndedBrowser != null;
                 return;
             }
-            if (addressOfEndedBrowser != null && IsBlankAddress(core.Source) && Uri.TryCreate(addressOfEndedBrowser, UriKind.Absolute, out _)) {
-                // the web view is created again but its page is not (yet) loaded: reloading the blank page would show nothing
-                core.Navigate(addressOfEndedBrowser);
-                return;
-            }
-            if (ignoreCache) {
-                CallProtocol("Page.reload", "{\"ignoreCache\":true}");
-            } else {
-                core.Reload();
+            var reloaded = CallLiveBrowser(() => {
+                if (addressOfEndedBrowser != null && IsBlankAddress(core.Source) && Uri.TryCreate(addressOfEndedBrowser, UriKind.Absolute, out _)) {
+                    // the web view is created again but its page is not (yet) loaded: reloading the blank page would show nothing
+                    core.Navigate(addressOfEndedBrowser);
+                } else if (ignoreCache) {
+                    CallProtocol("Page.reload", "{\"ignoreCache\":true}");
+                } else {
+                    core.Reload();
+                }
+            }, "the reload");
+            if (!reloaded) {
+                // the new web view loads the page again (its address is remembered from the dead one when it can still be read)
+                isReloadPending = true;
             }
         }
 
         public void GoBack() {
-            if (core != null && core.CanGoBack) {
-                core.GoBack();
+            if (core != null) {
+                CallLiveBrowser(() => {
+                    if (core.CanGoBack) {
+                        core.GoBack();
+                    }
+                }, "going back");
             }
         }
 
         public void GoForward() {
-            if (core != null && core.CanGoForward) {
-                core.GoForward();
+            if (core != null) {
+                CallLiveBrowser(() => {
+                    if (core.CanGoForward) {
+                        core.GoForward();
+                    }
+                }, "going forward");
             }
         }
 
@@ -792,7 +863,15 @@ namespace WebViewControl.Native.Win {
             }
             // results (and errors thrown while the script runs) are reported through the bridge. A script that cannot be parsed is not: the
             // plain ExecuteScriptAsync answers "null" to it, the result object says that it failed
-            core.ExecuteScriptWithResultAsync(script).ContinueWith(t => {
+            Task<CoreWebView2ExecuteScriptResult> execution;
+            try {
+                execution = core.ExecuteScriptWithResultAsync(script);
+            } catch (COMException e) {
+                // the evaluations that wait for it are aborted when the web view is created again (its context is released)
+                NativeTrace.Write($"a script was not run, the browser process ended: {e.Message}");
+                return;
+            }
+            execution.ContinueWith(t => {
                 // (the owner is called back in the UI thread, the continuation runs in the thread pool)
                 RunOnUIThread(() => {
                     if (t.IsFaulted) {
@@ -814,14 +893,23 @@ namespace WebViewControl.Native.Win {
         internal Task<string> CallProtocolAsync(string method, string parametersJson) => core.CallDevToolsProtocolMethodAsync(method, parametersJson);
 
         private void CallProtocol(string method, string parametersJson) {
-            core.CallDevToolsProtocolMethodAsync(method, parametersJson).ContinueWith(t => RunOnUIThread(() => ReportError(t.Exception)), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            Task<string> call;
+            try {
+                call = core.CallDevToolsProtocolMethodAsync(method, parametersJson);
+            } catch (COMException e) {
+                NativeTrace.Write($"{method} was not called, the browser process ended: {e.Message}");
+                return;
+            }
+            call.ContinueWith(t => RunOnUIThread(() => ReportError(t.Exception)), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
 
         // ---- developer tools -----------------------------------------------------------------------------------------
 
         public void ShowDeveloperTools() {
             AreDeveloperToolsAllowed = true;
-            core?.OpenDevToolsWindow();
+            if (core != null) {
+                CallLiveBrowser(core.OpenDevToolsWindow, "opening the developer tools");
+            }
         }
 
         public void CloseDeveloperTools() {
@@ -831,7 +919,9 @@ namespace WebViewControl.Native.Win {
         // ---- focus and edit commands ---------------------------------------------------------------------------------
 
         public void Focus() {
-            controller?.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+            if (controller != null) {
+                CallLiveBrowser(() => controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic), "the focus");
+            }
         }
 
         public void Cut() => PerformEditCommand("cut");
@@ -1046,6 +1136,10 @@ namespace WebViewControl.Native.Win {
         /// It stays out of the details of the termination, which are reported and logged: an address can carry tokens in its query string.
         /// </summary>
         private void RememberPageOfEndedBrowser() {
+            if (navigationAskedOfEndedBrowser) {
+                navigationAskedOfEndedBrowser = false;
+                return;
+            }
             string address;
             try {
                 address = Address;
@@ -1068,13 +1162,16 @@ namespace WebViewControl.Native.Win {
             if (reload && Uri.TryCreate(address, UriKind.Absolute, out _)) {
                 NativeTrace.Write($"reloading the page of the browser process that ended: {address}");
                 // what the application queued meanwhile (a navigation) runs after this, when the owner is told that the web view is initialized
-                core.Navigate(address);
+                if (!CallLiveBrowser(() => core.Navigate(address), "reloading the page of the browser process that ended")) {
+                    isReloadPending = true; // the new browser process ended too: the next web view reloads it
+                }
             }
         }
 
         private void ForgetPageOfEndedBrowser() {
             addressOfEndedBrowser = null;
             isReloadPending = false;
+            navigationAskedOfEndedBrowser = false;
         }
 
         /// <param name="pageOfEndedBrowser">The page of a web view that is already released, whose origin goes with the details (null when the application reads it from the web view).</param>
@@ -1120,11 +1217,13 @@ namespace WebViewControl.Native.Win {
                     }
                     try {
                         if (accepted) {
-                            e.ResultText = text ?? string.Empty;
-                            e.Accept();
+                            CallLiveBrowser(() => {
+                                e.ResultText = text ?? string.Empty;
+                                e.Accept();
+                            }, "answering the dialog");
                         }
                     } finally {
-                        deferral.Complete();
+                        CompleteDeferral(deferral);
                     }
                 });
             }
@@ -1211,7 +1310,7 @@ namespace WebViewControl.Native.Win {
                 }
 
                 owner.OnResourceRequested(resourceRequest);
-            }, () => deferral.Complete());
+            }, () => CompleteDeferral(deferral));
         }
 
         internal void SendResponse(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, ResourceResponse response, byte[] content, string requestOrigin) {
@@ -1232,10 +1331,21 @@ namespace WebViewControl.Native.Win {
 
                 var stream = content.Length > 0 ? new MemoryStream(content) : null;
                 args.Response = environment.CreateWebResourceResponse(stream, status, ((HttpStatusCode)status).ToString(), headersText.ToString());
+            } catch (COMException e) {
+                // the browser process ended and its ProcessFailed is not handled yet: the request is gone with it
+                NativeTrace.Write($"the response to {url} was not sent, the browser process ended: {e.Message}");
             } catch (Exception e) {
                 ReportError(e);
             } finally {
+                CompleteDeferral(deferral);
+            }
+        }
+
+        private static void CompleteDeferral(CoreWebView2Deferral deferral) {
+            try {
                 deferral.Complete();
+            } catch (COMException e) {
+                NativeTrace.Write($"a deferral was not completed, the browser process ended: {e.Message}");
             }
         }
 

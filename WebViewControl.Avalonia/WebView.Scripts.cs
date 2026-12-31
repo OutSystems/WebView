@@ -69,7 +69,8 @@ namespace WebViewControl {
         // the scripts executed without waiting for their result that were compiled with eval, in the order they were sent: the page refuses
         // them when a policy that forbids eval comes in force before they run, and they are then sent again. The page reports nothing when
         // the compilation succeeds, so a script is forgotten once the page reports on a script sent after it (the page runs them in order),
-        // or when more than MaxSentExecutions were sent since.
+        // or when the context is released. A script the page did not report on is never forgotten (its compilation error would be lost): once
+        // MaxSentExecutions wait, the next ones are sent untracked (id 0), so their errors are reported, and a refused one is not sent again.
         private readonly Queue<ScriptTask> sentExecutions = new Queue<ScriptTask>();
         private const int MaxSentExecutions = 256;
         private int nextEvaluationId = 1;
@@ -519,9 +520,17 @@ namespace WebViewControl {
                 pageForbidsEval = true;
                 task.Resent = true;
                 lock (pendingScripts) {
-                    pendingScripts.Enqueue(task);
+                    // (checked again under the lock: a disposal that started meanwhile already drained the queue, nothing would complete the task)
+                    if (!isDisposing) {
+                        pendingScripts.Enqueue(task);
+                        task = null;
+                    }
                 }
-                FlushScripts();
+                if (task == null) {
+                    FlushScripts();
+                } else {
+                    task.Completion?.TrySetResult(null);
+                }
                 return;
             }
 
@@ -720,13 +729,10 @@ namespace WebViewControl {
                     }
                     if (task.Completion == null) {
                         // (an id is only needed to send the script again if the page refuses to compile it: see sentExecutions)
-                        var id = pageForbidsEval ? 0 : nextEvaluationId++;
+                        var id = pageForbidsEval || sentExecutions.Count >= MaxSentExecutions ? 0 : nextEvaluationId++;
                         task.Id = id;
                         if (id != 0) {
                             sentExecutions.Enqueue(task);
-                            if (sentExecutions.Count > MaxSentExecutions) {
-                                sentExecutions.Dequeue();
-                            }
                         }
                         toSend.Add((WrapScriptToExecute(id, task), 0, task.FunctionName));
                     } else {
