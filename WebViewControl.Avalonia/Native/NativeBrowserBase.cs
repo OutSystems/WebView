@@ -42,7 +42,10 @@ namespace WebViewControl.Native {
             });
         }
 
-        private static void PostOrRun(Action action) {
+        /// <summary>
+        /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
+        /// </summary>
+        internal static void PostOrRun(Action action) {
             if (UIThread.CheckAccess()) {
                 action();
             } else {

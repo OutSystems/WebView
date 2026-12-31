@@ -56,6 +56,12 @@ namespace WebViewControl.Native {
     /// A resource request coming from the native web view. The request must be completed exactly once, from any thread.
     /// </summary>
     internal abstract class ResourceRequest {
+        private readonly NativeBrowserBase owner;
+
+        protected ResourceRequest(NativeBrowserBase owner) {
+            this.owner = owner;
+        }
+
         public string Url { get; protected set; }
         public string Method { get; protected set; }
         public NameValueCollection Headers { get; protected set; }
@@ -83,23 +89,17 @@ namespace WebViewControl.Native {
                     content = response.ReadContent();
                 }
             } catch (Exception e) {
-                ReportError(e);
+                owner.ReportError(e);
                 response = null;
             }
 
-            RunOnUIThread(() => Send(response, content));
+            owner.RunOnUIThread(() => Send(response, content));
         }
 
         /// <summary>
         /// Sends the response to the native web view, in the UI thread. Never called once the browser is disposed.
         /// </summary>
         protected abstract void Send(ResourceResponse response, byte[] content);
-
-        /// <summary>Reports an error to the owner of the browser.</summary>
-        protected abstract void ReportError(Exception exception);
-
-        /// <summary>Runs the action in the UI thread, unless the browser is already disposed (the native objects are gone then).</summary>
-        protected abstract void RunOnUIThread(Action action);
     }
 
     /// <summary>
@@ -256,8 +256,9 @@ namespace WebViewControl.Native {
         bool AreDeveloperToolsAllowed { get; set; }
 
         /// <summary>
-        /// Disables the same origin policy (cross origin requests are not blocked, canvases are not tainted).
-        /// Only applied when the native web view is created.
+        /// Windows: the stylesheets and fonts of other origins (http and https) are fetched by the control and served with <c>Access-Control-Allow-Origin: *</c>;
+        /// the same origin policy of the browser stays on. macOS: no effect (WKWebView cannot intercept those requests).
+        /// Read for each request on Windows.
         /// </summary>
         bool IsWebSecurityDisabled { get; set; }
         void ShowDeveloperTools();

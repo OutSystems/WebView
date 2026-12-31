@@ -226,7 +226,6 @@ namespace WebViewControl {
                 return;
             }
 
-
             if (LoadFailed != null) {
                 AsyncExecuteInUI(() => LoadFailed?.Invoke(url, errorCode, string.Empty));
             }

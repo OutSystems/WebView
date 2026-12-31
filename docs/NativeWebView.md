@@ -7,12 +7,10 @@
 2. [Project layout](#2-project-layout)
 3. [How it works](#3-how-it-works)
 4. [Settings and features: mapping to WKWebView](#4-settings-and-features-mapping-to-wkwebview)
-5. [Problems found and how they were fixed](#5-problems-found-and-how-they-were-fixed)
-6. [Differences to the CefGlue based control (limitations)](#6-differences-to-the-cefglue-based-control-limitations)
-7. [Diagnostics](#7-diagnostics)
-8. [Status and open items](#8-status-and-open-items)
-9. [Notes for applications that host the control](#9-notes-for-applications-that-host-the-control)
-10. [Building, testing and running](#10-building-testing-and-running)
+5. [Differences to the CefGlue based control (limitations)](#5-differences-to-the-cefglue-based-control-limitations)
+6. [Diagnostics](#6-diagnostics)
+7. [Notes for applications that host the control](#7-notes-for-applications-that-host-the-control)
+8. [Building, testing and running](#8-building-testing-and-running)
 
 ---
 
@@ -49,7 +47,7 @@ Key design decisions:
 | `WebViewControl.Avalonia/` | The control and everything shared (`net8.0`; the only package dependencies are `Avalonia` and `Microsoft.Web.WebView2`). |
 | `WebViewControl.Wpf/` | The WPF control. It compiles `WebViewControl.Avalonia/**/*.cs` by glob and hosts the WebView2 backend in an `HwndHost`. |
 | `SampleWebView.Avalonia/` | Sample application. |
-| `tests/Tests.WebView/` | NUnit tests (see [11](#11-building-testing-and-running)). |
+| `tests/Tests.WebView/` | NUnit tests (see [8](#8-building-testing-and-running)). |
 
 Inside `WebViewControl.Avalonia/`:
 
@@ -68,14 +66,14 @@ Inside `WebViewControl.Avalonia/`:
 | `Native/BridgeMessageFilter.cs`, `Native/OnceOnly.cs` | Pure decisions about which bridge messages are accepted; exactly-once completion of deferrals, blocks and resource requests. |
 | `Native/NativeBridgeScript.cs` | Loads `Resources/NativeBridge.js` (embedded resource). |
 | `Native/NativeBackground.cs`, `Native/NativeResponseHeaders.cs`, `Native/UIThread.cs` | Background color rule, response headers (CORS), UI thread helper. |
-| `Native/NativeTrace.cs`, `Native/NativeWatchdog.cs` | Diagnostics (see [8](#8-diagnostics)). |
+| `Native/NativeTrace.cs`, `Native/NativeWatchdog.cs` | Diagnostics (see [6](#6-diagnostics)). |
 | `Mac/Objc.cs` | Objective-C runtime interop: `objc_msgSend` overloads, `NSString`/`NSData`/`NSDictionary` helpers, runtime class builder, block invocation. |
 | `Mac/MacBridgeClass.cs` | The Objective-C class registered at runtime. One instance per web view is the `WKURLSchemeHandler`, `WKScriptMessageHandler`, `WKNavigationDelegate` and `WKUIDelegate`. |
 | `Mac/MacWebViewClass.cs` | The `WKWebView` subclass (reports the drags that enter the view). |
 | `Mac/MacBrowser.cs` | `INativeBrowser` implementation: creates and configures the `WKWebView`, scheme tasks, navigation, dev tools, hosting/parking. |
 | `Mac/MacEventLoop.cs`, `Mac/FileAcceptFilter.cs` | Nested `NSApplication` event loop slice used by synchronous waits; the `accept` filter of file dialogs. |
 | `Windows/WinBrowser.cs`, `Windows/Win32.cs`, `Windows/WinEventLoop.cs` | WebView2 backend, the Win32 interop (child/parking windows) and the nested message loop for synchronous waits. |
-| `Resources/NativeBridge.js` | The JS bridge (see [4.2](#42-the-javascript-bridge)). |
+| `Resources/NativeBridge.js` | The JS bridge (see [3.2](#32-the-javascript-bridge)). |
 | `README.md` | Short summary of the project. |
 
 `.gitignore` ignores `*.js` and has an exception for `Resources/NativeBridge.js`: the project cannot build without it, and it was once silently hidden from git.
@@ -134,7 +132,7 @@ them with `evaluateJavaScript` (no completion block). Each script is wrapped so 
   stack for both V8 and JavaScriptCore formats).
 * with result (`EvaluateScript<T>`): the script is the body of a function, promises are awaited, the result is serialized to JSON and
   deserialized with `System.Text.Json` (`null` becomes `default`, or an empty array for array types). Optional timeout.
-* A new document (`didCommitNavigation`) invalidates the context: running evaluations complete with `default`,
+* A new document (`didCommitNavigation`) invalidates the context: running evaluations fail with a `JavascriptException` named `ContextReleased` (only disposing the view completes them with `default`),
   `JavascriptContextReleased`/`Created` are raised, registered objects are defined again.
 
 ### 3.4 .NET objects callable from JavaScript
@@ -157,11 +155,13 @@ them with `evaluateJavaScript` (no completion block). Each script is wrapped so 
   `WebView.WaitForResult`: on a background thread it waits normally; **on the UI thread it runs a nested `NSApplication` event loop**
   (`MacEventLoop.ProcessEvents`) until the result arrives (60 s timeout). Prefer the async variants.
 * An application that runs its own code on a background thread must keep the UI thread free for results to arrive.
+* The calls of the page into .NET run one after the other, in the order the page made them. A synchronous handler that waits (`WaitForResult`) for a script that calls another
+  registered method holds that inner call back until the wait times out: return a `Task` from such a handler instead.
 
 ### 3.6 Hosting the native view in Avalonia
 
 `NativeBrowserHost : NativeControlHost` creates the native view when it is attached to a window and returns it to Avalonia.
-Three WebKit facts shaped this part (each one was measured, see [5](#5-problems-found-and-how-they-were-fixed)):
+Three WebKit facts shaped this part (each one was measured while building the control):
 
 1. **WebKit does not render a view that is not visible**: not in a window, in a hidden ancestor, or with an empty frame. `visibilityState` is
    `hidden`, `requestAnimationFrame` never fires, timers are throttled and `ResizeObserver` is not delivered.
@@ -296,7 +296,7 @@ WEBVIEW_NATIVE_TRACE=1 dotnet SampleWebView.Avalonia/bin/ARM64/Debug/net8.0/Samp
 
 # the unit tests that need no browser
 dotnet build tests/Tests.WebView/Tests.WebView.csproj
-dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~WinBrowserArgumentsTests|FullyQualifiedName~KeyedTaskCacheTests|FullyQualifiedName~NativeResponseHeadersTests|FullyQualifiedName~NativeJsonTests|FullyQualifiedName~UrlHelperTests|FullyQualifiedName~MacBrowserBridgeTests"
+dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQualifiedName~BridgeMessageFilterTests|FullyQualifiedName~OnceOnlyTests|FullyQualifiedName~FileAcceptFilterTests|FullyQualifiedName~ResourceHandlerTests|FullyQualifiedName~MacResourceTypeTests|FullyQualifiedName~MacObjcTests|FullyQualifiedName~NativeRuntimeVersionTests|FullyQualifiedName~WinBrowserArgumentsTests|FullyQualifiedName~KeyedTaskCacheTests|FullyQualifiedName~NativeResponseHeadersTests|FullyQualifiedName~NativeJsonTests|FullyQualifiedName~UrlHelperTests|FullyQualifiedName~MacBrowserBridgeTests|FullyQualifiedName~AssemblyCacheTests|FullyQualifiedName~CorsResourceFetcherTests|FullyQualifiedName~NativeObjectTests|FullyQualifiedName~SerializationTests|FullyQualifiedName~StackParsingTests"
 
 # the live-browser suites on macOS (Avalonia on the main thread, the tests in another one)
 dotnet run --project tests/Tests.WebView -- --where "class == Tests.WebView.LoadTests"

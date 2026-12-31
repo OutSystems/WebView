@@ -21,7 +21,7 @@ namespace WebViewControl.Native {
             methods = target.GetType()
                             .GetMethods(BindingFlags.Instance | BindingFlags.Public)
                             .Where(m => !m.IsSpecialName && m.DeclaringType != typeof(object))
-                            .GroupBy(m => ToJavascriptMemberName(m.Name))
+                            .GroupBy(m => JavascriptSerializer.GetJavascriptName(m.Name))
                             .ToDictionary(g => g.Key, g => new NativeMethod(g.First()));
         }
 
@@ -34,8 +34,6 @@ namespace WebViewControl.Native {
         public IEnumerable<string> MethodNames => methods.Keys;
 
         public bool TryGetMethod(string name, out NativeMethod method) => methods.TryGetValue(name ?? "", out method);
-
-        private static string ToJavascriptMemberName(string name) => char.ToLowerInvariant(name[0]) + name.Substring(1);
     }
 
     internal sealed class NativeMethod {

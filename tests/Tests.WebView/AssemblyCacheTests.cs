@@ -55,11 +55,19 @@ namespace Tests.WebView {
 
         [Test(Description = "A resource url that names an assembly by an absolute path does not load it, and nothing is resolved")]
         public void ResourceUrlWithAnAbsolutePathDoesNotLoadAnAssembly() {
-            var cache = new AssemblyCache();
+            // a real assembly sits where the url points to: only the check of the name keeps it from being loaded
+            var folder = Path.Combine(Path.GetTempPath(), "webview-evil-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try {
+                File.Copy(typeof(AssemblyCache).Assembly.Location, Path.Combine(folder, "Evil.dll"));
+                var cache = new AssemblyCache();
 
-            var assembly = cache.ResolveResourceAssembly(new Uri("embedded://webview/assembly:" + Path.GetTempPath().Replace('\\', '/') + "Evil;x.js"), failOnMissingAssembly: false);
+                var assembly = cache.ResolveResourceAssembly(new Uri("embedded://webview/assembly:" + folder.Replace('\\', '/') + "/Evil;x.js"), failOnMissingAssembly: false);
 
-            Assert.IsNull(assembly);
+                Assert.IsNull(assembly);
+            } finally {
+                Directory.Delete(folder, true);
+            }
         }
     }
 }

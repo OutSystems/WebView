@@ -24,7 +24,7 @@ namespace WebViewControl.Native.Win {
         private readonly CoreWebView2Deferral deferral;
         private readonly int creation;
 
-        public WinResourceRequest(WinBrowser browser, CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, NameValueCollection headers) {
+        public WinResourceRequest(WinBrowser browser, CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, NameValueCollection headers) : base(browser) {
             this.browser = browser;
             creation = browser.CurrentCreation;
             this.args = args;
@@ -62,11 +62,6 @@ namespace WebViewControl.Native.Win {
             }
             browser.SendResponse(args, deferral, Url, response, content, Headers?["Origin"]);
         }
-
-        protected override void ReportError(Exception exception) => browser.ReportError(exception);
-
-        // once the browser is disposed the deferral is gone with the core: it must not be touched (the caller is not in the UI thread)
-        protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
     }
 
     /// <summary>
@@ -106,7 +101,7 @@ namespace WebViewControl.Native.Win {
             };
 
             if (Win32.RegisterClassEx(ref windowClass) == 0 && Marshal.GetLastWin32Error() != ClassAlreadyExists) {
-                return "Static"; // without a background, the same as before
+                return "Static"; // without a background: the system "Static" window class
             }
             return className;
         }
@@ -203,18 +198,33 @@ namespace WebViewControl.Native.Win {
         /// <summary>
         /// Serves the request that the application did not serve with the CORS header, when the web security of the view is disabled.
         /// </summary>
+        // cancelled when the view is disposed or its browser restarts: the fetches in flight are of no use any more
+        private CancellationTokenSource fetchCancellation = new CancellationTokenSource();
+
+        private void CancelFetches() {
+            var old = Interlocked.Exchange(ref fetchCancellation, new CancellationTokenSource());
+            old.Cancel();
+            old.Dispose();
+        }
+
         internal bool TryFetchWithCors(CoreWebView2WebResourceRequestedEventArgs args, CoreWebView2Deferral deferral, string url, string method, ResourceType resourceType, NameValueCollection headers) {
             if (!IsWebSecurityDisabled || !CorsResourceFetcher.ShouldFetch(url, method, resourceType)) {
                 return false;
             }
 
             var creation = creationId;
+            var cancellation = fetchCancellation.Token;
             Task.Run(async () => {
                 ResourceResponse response = null;
                 byte[] content = Array.Empty<byte>();
                 try {
-                    response = await CorsResourceFetcher.FetchAsync(url, headers, ignoreCertificateErrors).ConfigureAwait(false);
-                    content = response.ReadContent();
+                    response = await CorsResourceFetcher.FetchAsync(url, headers, ignoreCertificateErrors, cancellation).ConfigureAwait(false);
+                    if (CorsResourceFetcher.ShouldServe(response)) {
+                        content = response.ReadContent();
+                    } else {
+                        NativeTrace.Write($"fetching {url} with a CORS header answered {response?.StatusCode}: the browser loads it from the network itself");
+                        response = null;
+                    }
                 } catch (Exception e) {
                     // not reachable from here (a proxy, a certificate): the browser loads it from the network itself, as without this
                     NativeTrace.Write($"fetching {url} with a CORS header failed: {e.Message}");
@@ -665,6 +675,16 @@ namespace WebViewControl.Native.Win {
                 return;
             }
 
+            try {
+                ApplyWebViewParent();
+            } catch (COMException e) {
+                // the browser process ended and its ProcessFailed is not processed yet (it is posted to the UI thread): the controller is dead, and the
+                // exit takes care of the rest. A layout or detach must not throw because of it.
+                NativeTrace.Write($"the web view could not be moved or resized, its browser process ended: {e.Message}");
+            }
+        }
+
+        private void ApplyWebViewParent() {
             if (isHostAttached && HostHasSize && hostWindow != IntPtr.Zero) {
                 if (controller.ParentWindow != hostWindow) {
                     controller.ParentWindow = hostWindow;
@@ -965,6 +985,7 @@ namespace WebViewControl.Native.Win {
                     // the parent window of a tab switch) throws, so they are released and created again in a new browser process. Before the
                     // application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
                     isInitialized = false;
+                    CancelFetches();
                     creationId++; // a creation in progress is over: the one that restarts is the current one
                     Guard(RememberPageOfEndedBrowser);
                     Guard(ReleaseController);
@@ -1271,6 +1292,7 @@ namespace WebViewControl.Native.Win {
             }
             disposed = true;
             isInitialized = false;
+            CancelFetches();
 
             ReleaseController();
 

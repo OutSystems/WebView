@@ -51,12 +51,18 @@ namespace Tests.WebView {
         [Test(Description = "A very long line of a stack is skipped, so it cannot make the match slow")]
         public void VeryLongLineIsSkipped() {
             var stopwatch = Stopwatch.StartNew();
-            string text = null;
 
-            Assert.DoesNotThrow(() => text = StackTraceOf(string.Concat(System.Linq.Enumerable.Repeat("at a ", 40000))));
+            Assert.DoesNotThrow(() => StackTraceOf(string.Concat(System.Linq.Enumerable.Repeat("at a ", 40000))));
 
             Assert.Less(stopwatch.Elapsed, TimeSpan.FromSeconds(2));
-            StringAssert.DoesNotContain("at a in", text);
+        }
+
+        [Test(Description = "A line over the length limit gives no frame, even when it ends with one that could be read; a short line gives it")]
+        public void LineOverTheLimitGivesNoFrame() {
+            var frame = " at f (x.js:1:1)";
+
+            StringAssert.DoesNotContain("at f in", StackTraceOf(new string('x', 600) + frame));
+            StringAssert.Contains("at f in x.js:line 1 1", StackTraceOf(new string('x', 20) + frame));
         }
 
         [Test(Description = "A stack with many lines is cut, so the whole parsing stays short")]

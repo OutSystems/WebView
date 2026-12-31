@@ -26,6 +26,22 @@ namespace Tests.WebView {
             Assert.AreEqual(expected, CorsResourceFetcher.ShouldFetch(url, method, type));
         }
 
+        [TestCase(200, true)]
+        [TestCase(204, true)]
+        [TestCase(304, false)]
+        [TestCase(404, false)]
+        [TestCase(407, false)]
+        [TestCase(500, false)]
+        [Test(Description = "Only a success is served: a proxy that asks for credentials or an error page is left to the browser")]
+        public void OnlyASuccessIsServed(int status, bool expected) {
+            Assert.AreEqual(expected, CorsResourceFetcher.ShouldServe(new ResourceResponse { StatusCode = status }));
+        }
+
+        [Test]
+        public void NoAnswerIsNotServed() {
+            Assert.IsFalse(CorsResourceFetcher.ShouldServe(null));
+        }
+
         [Test]
         public async Task FetchesTheResourceAndAddsTheCorsHeader() {
             var port = GetFreePort();

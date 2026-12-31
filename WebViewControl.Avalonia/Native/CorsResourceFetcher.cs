@@ -51,6 +51,14 @@ namespace WebViewControl.Native {
         }
 
         /// <summary>
+        /// Whether the answer of the fetch is served to the page. Only a success is: any other status (a proxy that asks for credentials, an error page) is left to the
+        /// browser, which loads the request itself, with the proxy authentication and the error handling of the view.
+        /// </summary>
+        public static bool ShouldServe(ResourceResponse response) {
+            return response != null && response.StatusCode >= 200 && response.StatusCode < 300;
+        }
+
+        /// <summary>
         /// Fetches the resource (with the headers of the request of the page, but the ones of the connection) and answers it as it is, plus the CORS header.
         /// </summary>
         public static async Task<ResourceResponse> FetchAsync(string url, NameValueCollection requestHeaders, bool ignoreCertificateErrors, CancellationToken cancellation = default) {

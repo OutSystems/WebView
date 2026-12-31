@@ -3,6 +3,8 @@
   <PropertyGroup>
     <TargetFramework>$(TargetDotnetVersion)-windows</TargetFramework>
     <RootNamespace>WebViewControl</RootNamespace>
+    <!-- the assembly keeps the name the WPF control always had: XAML that names it (assembly=WebViewControl) and prebuilt libraries keep resolving -->
+    <AssemblyName>WebViewControl</AssemblyName>
     <AssemblyTitle>WebViewControl WPF</AssemblyTitle>
     <Description>WebViewControl for WPF powered by WebView2</Description>
     <UseWPF>true</UseWPF>

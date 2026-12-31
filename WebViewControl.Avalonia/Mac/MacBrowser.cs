@@ -13,7 +13,7 @@ namespace WebViewControl.Native.Mac {
 
         private readonly MacBrowser browser;
 
-        public MacResourceRequest(MacBrowser browser, IntPtr task, string url, string method, NameValueCollection headers) {
+        public MacResourceRequest(MacBrowser browser, IntPtr task, string url, string method, NameValueCollection headers) : base(browser) {
             this.browser = browser;
             Task = task;
             Url = url;
@@ -54,10 +54,6 @@ namespace WebViewControl.Native.Mac {
         public bool Stopped { get; set; }
 
         protected override void Send(ResourceResponse response, byte[] content) => browser.SendSchemeTaskResponse(this, response, content);
-
-        protected override void ReportError(Exception exception) => browser.ReportError(exception);
-
-        protected override void RunOnUIThread(Action action) => browser.RunOnUIThread(action);
     }
 
     internal sealed class MacBrowser : NativeBrowserBase, INativeBrowser {
@@ -728,7 +724,13 @@ namespace WebViewControl.Native.Mac {
                 return;
             }
 
-            owner.OnResourceRequested(resourceRequest);
+            try {
+                owner.OnResourceRequested(resourceRequest);
+            } catch (Exception e) {
+                // the task was accepted: it must be finished (and released, by the response) or the page waits for it forever
+                ReportError(e);
+                resourceRequest.Complete(new ResourceResponse { StatusCode = 500 });
+            }
         }
 
         internal void OnSchemeTaskStopped(IntPtr task) {

@@ -36,6 +36,12 @@ namespace WebViewControl {
             public bool Resent;
 
             /// <summary>
+            /// Set when the script was sent compiled through eval (the page was not known to forbid it): only then can an eval error be the page's policy,
+            /// and the script be sent again without side effects having run twice.
+            /// </summary>
+            public volatile bool Wrapped;
+
+            /// <summary>
             /// The id the evaluation runs with, 0 while it was not sent.
             /// </summary>
             public int Id;
@@ -201,7 +207,9 @@ namespace WebViewControl {
         private int documentGeneration;
 
         // The calls of the page run in a thread that is not the UI thread, one after the other in the order the page made them, so slow
-        // handlers do not block the UI and the results that go through it.
+        // handlers do not block the UI and the results that go through it. Because of that order, a handler that blocks waiting for a script that calls
+        // another registered method (WaitForResult on a script that awaits window.obj.method()) holds that inner call back until the wait times out:
+        // synchronous handlers must not wait on scripts that call back into .NET (return a Task instead, which frees the queue).
         private readonly object nativeCallsLock = new object();
         private Task nativeCallsQueue = Task.CompletedTask;
 
@@ -252,7 +260,7 @@ namespace WebViewControl {
             var tracking = NativeWatchdog.Track($"call from page {objectName}.{methodName}");
             var trackingHandedOver = false; // an asynchronous call keeps being tracked until it completes
             try {
-                HandleNativeCallTracked(callId, objectName, methodName, argumentsJson, nativeObject, method, generation, tracking, () => trackingHandedOver = true);
+                trackingHandedOver = HandleNativeCallTracked(callId, objectName, methodName, argumentsJson, nativeObject, method, generation, tracking);
             } finally {
                 if (!trackingHandedOver) {
                     tracking.Dispose();
@@ -260,7 +268,8 @@ namespace WebViewControl {
             }
         }
 
-        private void HandleNativeCallTracked(int callId, string objectName, string methodName, string argumentsJson, NativeObject nativeObject, NativeMethod method, int generation, IDisposable tracking, Action handOverTracking) {
+        /// <returns>Whether the tracking of the call went on with an asynchronous call (the call disposes it when it completes).</returns>
+        private bool HandleNativeCallTracked(int callId, string objectName, string methodName, string argumentsJson, NativeObject nativeObject, NativeMethod method, int generation, IDisposable tracking) {
             NativeTrace.Write($"call {callId} from page: {objectName}.{methodName}");
             object result;
             try {
@@ -277,11 +286,10 @@ namespace WebViewControl {
             } catch (Exception e) {
                 NativeTrace.Write($"call {callId} {objectName}.{methodName} failed: {e}");
                 RejectNativeCall(generation, callId, e.Message);
-                return;
+                return false;
             }
 
             if (result is Task task) {
-                handOverTracking();
                 task.ContinueWith(t => RunInUI(() => {
                     tracking.Dispose();
                     if (generation != documentGeneration) {
@@ -290,15 +298,17 @@ namespace WebViewControl {
                     }
                     CompleteNativeCall(generation, callId, t);
                 }), TaskScheduler.Default);
-            } else {
-                RunInUI(() => {
-                    if (generation != documentGeneration) {
-                        NativeTrace.Write($"call {callId} dropped: its document is gone");
-                        return;
-                    }
-                    ResolveNativeCall(generation, callId, result);
-                });
+                return true;
             }
+
+            RunInUI(() => {
+                if (generation != documentGeneration) {
+                    NativeTrace.Write($"call {callId} dropped: its document is gone");
+                    return;
+                }
+                ResolveNativeCall(generation, callId, result);
+            });
+            return false;
         }
 
         private void CompleteNativeCall(int generation, int callId, Task task) {
@@ -320,10 +330,13 @@ namespace WebViewControl {
             return result?.GetType().Name == "VoidTaskResult" ? null : result;
         }
 
+        // The answer of a call is only for the document that made it, and only while the view lives and its context exists
+        private bool IsStaleDocument(int generation) => isDisposing || !contextReady || generation != documentGeneration;
+
         // The ids of the calls restart in every document, so an answer is only sent to the document that made the call
         // (generation), whatever the state of the current one.
         private void ResolveNativeCall(int generation, int callId, object result) {
-            if (isDisposing || !contextReady || generation != documentGeneration) {
+            if (IsStaleDocument(generation)) {
                 return;
             }
             string json;
@@ -336,18 +349,18 @@ namespace WebViewControl {
             }
             NativeTrace.Write($"call {callId} resolved: {(json.Length > 120 ? json.Substring(0, 120) + "..." : json)}");
             RunInUI(() => {
-                if (!isDisposing && contextReady && generation == documentGeneration) {
+                if (!IsStaleDocument(generation)) {
                     browser.RunScript($"window.__rv.resolve({callId},{json})");
                 }
             });
         }
 
         private void RejectNativeCall(int generation, int callId, string message) {
-            if (isDisposing || !contextReady || generation != documentGeneration) {
+            if (IsStaleDocument(generation)) {
                 return;
             }
             RunInUI(() => {
-                if (!isDisposing && contextReady && generation == documentGeneration) {
+                if (!IsStaleDocument(generation)) {
                     browser.RunScript($"window.__rv.reject({callId},{JavascriptSerializer.Serialize(message)})");
                 }
             });
@@ -483,7 +496,7 @@ namespace WebViewControl {
                 }
             }
 
-            if (!success && !task.Resent && !isDisposing && value.ValueKind == JsonValueKind.Object &&
+            if (!success && task.Wrapped && !task.Resent && !isDisposing && value.ValueKind == JsonValueKind.Object &&
                 BridgeMessageFilter.TryGetString(value, "name", out var errorName) && errorName == "EvalError") {
                 // the page forbids eval and the context did not say so (see "evalblocked"): the script is sent again, without it
                 pageForbidsEval = true;
@@ -588,12 +601,8 @@ namespace WebViewControl {
         /// The native web view could not be created: the scripts that wait for it fail with the reason, instead of waiting forever.
         /// </summary>
         private void FailPendingWork(Exception error) {
-            ScriptTask[] pending;
-            lock (pendingScripts) {
-                creationFailure = error;
-                pending = pendingScripts.ToArray();
-                pendingScripts.Clear();
-            }
+            // the failure is set in the same lock as the drain: a script queued in between would wait for a web view that is not coming
+            var pending = DrainPendingScripts(() => creationFailure = error);
             foreach (var task in pending) {
                 task.Completion?.TrySetException(error);
             }
@@ -604,11 +613,7 @@ namespace WebViewControl {
         /// The scripts that were not sent yet fail with <paramref name="error"/> (the ones that do not wait for a result are dropped).
         /// </summary>
         private void FailQueuedScripts(Exception error) {
-            ScriptTask[] pending;
-            lock (pendingScripts) {
-                pending = pendingScripts.ToArray();
-                pendingScripts.Clear();
-            }
+            var pending = DrainPendingScripts();
             if (pending.Length > 0) {
                 NativeTrace.Write($"{pending.Length} scripts that were not sent yet are dropped: {error.Message}");
             }
@@ -623,12 +628,17 @@ namespace WebViewControl {
             }
         }
 
-        private void AbortPendingScripts() {
-            ScriptTask[] pending;
+        private ScriptTask[] DrainPendingScripts(Action underLock = null) {
             lock (pendingScripts) {
-                pending = pendingScripts.ToArray();
+                underLock?.Invoke();
+                var pending = pendingScripts.ToArray();
                 pendingScripts.Clear();
+                return pending;
             }
+        }
+
+        private void AbortPendingScripts() {
+            var pending = DrainPendingScripts();
             foreach (var task in pending) {
                 task.Completion?.TrySetResult(null);
             }
@@ -694,9 +704,7 @@ namespace WebViewControl {
             }
 
             foreach (var (script, id, functionName) in toSend) {
-                var evaluationId = id;
-                var name = functionName;
-                browser.RunScript(script, error => HandleScriptParseError(evaluationId, name, error));
+                browser.RunScript(script, error => HandleScriptParseError(id, functionName, error));
             }
         }
 
@@ -728,16 +736,20 @@ namespace WebViewControl {
         // is (a syntax error is then reported by the platform, as it is for a script that could not be parsed, and the stack has no sourceURL).
         private bool pageForbidsEval;
 
-        private string CompileScript(string script) => pageForbidsEval
-            ? "(function(){" + script + Environment.NewLine + "})"
-            : "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+        private string CompileScript(ScriptTask task) {
+            var script = task.Script;
+            task.Wrapped = !pageForbidsEval;
+            return pageForbidsEval
+                ? "(function(){" + script + Environment.NewLine + "})"
+                : "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
+        }
 
         private string WrapScriptToExecute(ScriptTask task) =>
-            "(function(){try{" + CompileScript(task.Script) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
+            "(function(){try{" + CompileScript(task) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
         // the script is the body of a function, so it can return a value (that can also be a promise)
         private string WrapScriptToEvaluate(int id, ScriptTask task) =>
-            "(function(){try{var r=" + CompileScript(task.Script) + ".call(window);" +
+            "(function(){try{var r=" + CompileScript(task) + ".call(window);" +
             "Promise.resolve(r).then(function(v){window.__rv.reply(" + id + ",v)},function(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")})" +
             "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 

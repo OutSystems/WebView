@@ -32,6 +32,40 @@ namespace Tests.WebView {
             return await outcome.Task;
         }
 
+        // the page defines the proxy of an object that is not registered, or has a method the .net object does not have: the call must be rejected
+        private async Task<string> CallDefinedOnlyInThePage(string pageObject, string method) {
+            var outcome = new TaskCompletionSource<string>();
+            RegisterJavascriptObject(Report, (Action<string>) (text => outcome.TrySetResult(text)));
+
+            await RunScript(
+                $"window.__rv.defineObject('{pageObject}', ['{method}']); " +
+                $"try {{ await window['{pageObject}']['{method}'](); {Report}.invoke('resolved'); }} " +
+                $"catch (e) {{ {Report}.invoke('rejected: ' + (e && e.message !== undefined ? e.message : e)); }}");
+
+            return await outcome.Task;
+        }
+
+        [Test(Description = "A call to an object that is not registered rejects the call of the page")]
+        public async Task UnknownObjectRejectsThePageCall() {
+            await Run(async () => {
+                var outcome = await CallDefinedOnlyInThePage("GhostObject", "boo");
+
+                StringAssert.StartsWith("rejected:", outcome);
+                StringAssert.Contains("GhostObject", outcome);
+            });
+        }
+
+        [Test(Description = "A call to a method the registered object does not have rejects the call of the page")]
+        public async Task UnknownMethodRejectsThePageCall() {
+            await Run(async () => {
+                RegisterJavascriptObject("HalfObject", (Action) (() => { }));
+                var outcome = await CallDefinedOnlyInThePage("HalfObject", "missingMethod");
+
+                StringAssert.StartsWith("rejected:", outcome);
+                StringAssert.Contains("missingMethod", outcome);
+            });
+        }
+
         [Test(Description = "A method that throws rejects the call of the page with the message of the exception")]
         public async Task MethodThatThrowsRejectsThePageCall() {
             await Run(async () => {

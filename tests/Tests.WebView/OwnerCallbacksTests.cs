@@ -80,6 +80,8 @@ namespace Tests.WebView {
                 Assert.IsEmpty(completed, "completed before the subscriber closed the dialog");
                 close();
                 Assert.AreEqual(1, completed.Count);
+                Assert.IsTrue(completed[0].Item1, "the dialog is accepted");
+                Assert.AreEqual(string.Empty, completed[0].Item2);
                 return Task.CompletedTask;
             });
         }

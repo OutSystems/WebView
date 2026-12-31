@@ -144,7 +144,7 @@ namespace WebViewControl.Native {
         /// </summary>
         public static bool TryGetDraggedFileCount(JsonElement message, out int count) {
             count = 0;
-            if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("count", out var element) || element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var value) || value <= 0) {
+            if (!TryGetInt32(message, "count", out var value) || value <= 0) {
                 return false;
             }
             count = Math.Min(value, MaxDraggedFiles);

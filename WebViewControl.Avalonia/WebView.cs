@@ -370,10 +370,8 @@ namespace WebViewControl {
 
         public void Reload(bool ignoreCache = false) {
             RunInUI(() => {
-                if (!IsBrowserInitialized) {
-                    // a web view that is being created again (its browser process ended) reloads its page once it is created; otherwise there is nothing to reload
-                    browser.Reload(ignoreCache);
-                } else if (!browser.IsLoading) {
+                // a web view that is being created again (its browser process ended) reloads its page once it is created; one that is loading keeps loading
+                if (!IsBrowserInitialized || !browser.IsLoading) {
                     browser.Reload(ignoreCache);
                 }
             });
@@ -537,13 +535,7 @@ namespace WebViewControl {
         /// <summary>
         /// Runs the action in the UI thread: immediately when already in it, or asynchronously otherwise.
         /// </summary>
-        private static void RunInUI(Action action) {
-            if (UIThread.CheckAccess()) {
-                action();
-            } else {
-                UIThread.Post(action);
-            }
-        }
+        private static void RunInUI(Action action) => Native.NativeBrowserBase.PostOrRun(action);
 
         private void AsyncExecuteInUI(Action action) {
             if (isDisposing) {

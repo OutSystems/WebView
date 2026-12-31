@@ -53,8 +53,7 @@ Things that behave differently or are not available (yet):
 * `IsSecurityDisabled`: on Windows the `http(s)` fonts and stylesheets of other origins are fetched by the control and served with `Access-Control-Allow-Origin: *`
   (the same origin policy of the browser stays on; frames, scripts and `fetch`/XHR of the page are not changed). On macOS it has no effect: WKWebView cannot intercept `http(s)` requests to add the header, and turning
   the same origin policy off (WebKit's private `_setWebSecurityEnabled:`, which this control no longer calls) lets a frame of another origin reach `window.top` and call the
-  registered objects. A page that needs a cross origin request must get the CORS header from the server. ReactView sets it on all its views. It must be set
-  before the browser is initialized. Such cross origin requests fail on macOS (WebKit's generic `Load failed` error).
+  registered objects. A page that needs a cross origin request must get the CORS header from the server. ReactView sets it on all its views. It is read for each request (see below). Such cross origin requests fail on macOS (WebKit's generic `Load failed` error).
 * `ResourceHandler.Redirect` to an `http(s)` url: WebView2 is answered a redirect (302) and loads the target itself (its cookies, its proxy, the origin
   of the target). WKWebView does not follow redirects of custom schemes, so there the target is fetched (`HttpClient`, with the `ProxyAuthentication`
   of the view and its certificate policy, without its cookies) and served in place of the requested url, which the page keeps; a target that answers an
