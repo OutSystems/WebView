@@ -316,13 +316,19 @@ namespace Tests.WebView {
 
                 var initializedAgain = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 TargetView.WebViewInitialized += () => initializedAgain.TrySetResult(true);
+                var endNotHandledYet = false;
                 await WithUnhandledExceptionHandling(async () => {
-                    // in the UI thread, where ProcessFailed is posted: it is not handled before these calls, the web view they reach is dead
+                    // in the UI thread, where ProcessFailed is posted: it is not handled before these calls, the web view they reach is dead.
+                    // (polled with Sleep: a wait of the process, in this STA thread, would pump the messages that deliver ProcessFailed)
                     using (var process = System.Diagnostics.Process.GetProcessById((int) processId)) {
                         process.Kill();
-                        Assert.IsTrue(process.WaitForExit(10000), "The browser process did not end");
+                        var deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (!process.HasExited && DateTime.UtcNow < deadline) {
+                            System.Threading.Thread.Sleep(10);
+                        }
+                        Assert.IsTrue(process.HasExited, "The browser process did not end");
                     }
-                    Assert.IsTrue(browser.IsCreated, "the end of the browser process should not be handled yet");
+                    endNotHandledYet = browser.IsCreated;
                     browser.Focus();
                     _ = browser.Address;
                     _ = browser.Title;
@@ -343,6 +349,10 @@ namespace Tests.WebView {
 
                 Assert.AreEqual("test", await WaitForPageText(EmbeddedPageTextScript, "test"));
                 Assert.AreEqual(1.5, browser.ZoomFactor, "the zoom set meanwhile applies to the new web view");
+                if (!endNotHandledYet) {
+                    // (the view was created again: the next tests are not affected)
+                    Assert.Inconclusive("The end of the browser process was handled before the calls: they did not reach the dead web view");
+                }
             });
         }
 

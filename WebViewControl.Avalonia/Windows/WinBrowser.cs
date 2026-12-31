@@ -326,7 +326,7 @@ namespace WebViewControl.Native.Win {
                     NativeTrace.Write("the creation of the web view was replaced by another one: " + e.Message);
                     return;
                 }
-                if (!disposed && e is COMException && core != null && HasBrowserProcessEnded()) {
+                if (!disposed && IsEndedBrowserError(e) && core != null && HasBrowserProcessEnded()) {
                     // the browser process ended while the web view was being set up: its ProcessFailed, which this web view already listens to,
                     // is posted to the UI thread and creates it again (and keeps the page to reload). Releasing it here would drop that handler.
                     NativeTrace.Write("the browser process ended while the web view was being created, it is created again when that is handled: " + e.Message);
@@ -705,7 +705,7 @@ namespace WebViewControl.Native.Win {
 
             try {
                 ApplyWebViewParent();
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 // the browser process ended and its ProcessFailed is not processed yet (it is posted to the UI thread): the controller is dead, and the
                 // exit takes care of the rest. A layout or detach must not throw because of it.
                 NativeTrace.Write($"the web view could not be moved or resized, its browser process ended: {e.Message}");
@@ -738,10 +738,14 @@ namespace WebViewControl.Native.Win {
         // still set but dead, and every call on them throws. What the application asks meanwhile (a navigation, a property, the focus) must not
         // throw because of it: ProcessFailed comes next and creates the web view again (a navigation asked meanwhile is remembered for it).
 
+        // what a call on the web view of a browser process that ended throws: a COMException (0x8007139F), which the WebView2 SDK wraps in an
+        // InvalidOperationException ("CoreWebView2 members cannot be accessed after the WebView2 control is disposed") for some of its members
+        private static bool IsEndedBrowserError(Exception e) => e is COMException || e is InvalidOperationException { InnerException: COMException };
+
         private T ReadFromLiveBrowser<T>(Func<T> read, T fallback, string what) {
             try {
                 return read();
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 NativeTrace.Write($"{what} could not be read, the browser process ended: {e.Message}");
                 return fallback;
             }
@@ -751,7 +755,7 @@ namespace WebViewControl.Native.Win {
             try {
                 call();
                 return true;
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 NativeTrace.Write($"{what} was not done, the browser process ended: {e.Message}");
                 return false;
             }
@@ -866,7 +870,7 @@ namespace WebViewControl.Native.Win {
             Task<CoreWebView2ExecuteScriptResult> execution;
             try {
                 execution = core.ExecuteScriptWithResultAsync(script);
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 // the evaluations that wait for it are aborted when the web view is created again (its context is released)
                 NativeTrace.Write($"a script was not run, the browser process ended: {e.Message}");
                 return;
@@ -896,7 +900,7 @@ namespace WebViewControl.Native.Win {
             Task<string> call;
             try {
                 call = core.CallDevToolsProtocolMethodAsync(method, parametersJson);
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 NativeTrace.Write($"{method} was not called, the browser process ended: {e.Message}");
                 return;
             }
@@ -1331,7 +1335,7 @@ namespace WebViewControl.Native.Win {
 
                 var stream = content.Length > 0 ? new MemoryStream(content) : null;
                 args.Response = environment.CreateWebResourceResponse(stream, status, ((HttpStatusCode)status).ToString(), headersText.ToString());
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 // the browser process ended and its ProcessFailed is not handled yet: the request is gone with it
                 NativeTrace.Write($"the response to {url} was not sent, the browser process ended: {e.Message}");
             } catch (Exception e) {
@@ -1344,7 +1348,7 @@ namespace WebViewControl.Native.Win {
         private static void CompleteDeferral(CoreWebView2Deferral deferral) {
             try {
                 deferral.Complete();
-            } catch (COMException e) {
+            } catch (Exception e) when (IsEndedBrowserError(e)) {
                 NativeTrace.Write($"a deferral was not completed, the browser process ended: {e.Message}");
             }
         }
@@ -1381,7 +1385,7 @@ namespace WebViewControl.Native.Win {
                     released.BasicAuthenticationRequested -= OnBasicAuthenticationRequested;
                     released.ServerCertificateErrorDetected -= OnServerCertificateErrorDetected;
                     released.Stop();
-                } catch (COMException e) {
+                } catch (Exception e) when (IsEndedBrowserError(e)) {
                     NativeTrace.Write("releasing the web view failed (its browser process ended): " + e.Message);
                 }
             }
@@ -1390,7 +1394,7 @@ namespace WebViewControl.Native.Win {
                 try {
                     closed.MoveFocusRequested -= OnMoveFocusRequested;
                     closed.Close();
-                } catch (COMException e) {
+                } catch (Exception e) when (IsEndedBrowserError(e)) {
                     NativeTrace.Write("closing the controller failed (its browser process ended): " + e.Message);
                 }
             }
