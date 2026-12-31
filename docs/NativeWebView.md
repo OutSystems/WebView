@@ -240,8 +240,8 @@ still attaches the inspector.
 * **JavaScript dialogs** (`alert/confirm/prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
 * **Synchronous waits on the UI thread** pump a nested event loop ([3.5](#35-threading-and-synchronous-waits)).
 * **Keyboard events** go straight to the native view (they do not pass through Avalonia).
-* **`OsrEnabled`, `LogFile`, `EnableErrorLogOnly` and `CommandLineSwitches`** are accepted and ignored on macOS; on Windows only `OsrEnabled`, `LogFile` and `EnableErrorLogOnly`
-  are ignored (`CommandLineSwitches` and `CachePath` are applied). `CachePath` is ignored on macOS.
+* **`OsrEnabled`, `LogFile` and `EnableErrorLogOnly` were removed** from `GlobalSettings`: code that sets them no longer compiles, and the line can be deleted.
+  `CommandLineSwitches` and `CachePath` are ignored on macOS and applied on Windows.
 * **Right-click "Inspect Element"** attaches the inspector inside the view.
 * The engine is Safari's WebKit: expect rare CSS/JS differences, and the engine version follows the OS. Two examples found: shadow-root selection,
   ResizeObserver notices. Another one: WebKit of Safari 18 (macOS 15) does not set `relatedTarget` on `dragleave`, so page code that tells a drag leaving the

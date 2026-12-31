@@ -71,7 +71,7 @@ Things that behave differently or are not available (yet):
   and is `Unknown` otherwise.
 * JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
 * Keyboard events go directly to the native view (they do not pass through Avalonia). While keyboard input is disabled (`IsKeyboardInputDisabled`) the page discards them.
-* `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` are accepted but ignored on every OS. On macOS the command line switches and `CachePath` are ignored too (WKWebView controls
+* `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` were removed (the native web views always render on screen and have no log file: see `WEBVIEW_NATIVE_TRACE`). On macOS the command line switches and `CachePath` are ignored (WKWebView controls
   its storage location; with `PersistCache = false` a non persistent store shared by all the views is used); on Windows the switches are passed to the browser process and `CachePath` is the user data folder (see below).
 * The values exchanged with javascript are plain json (`System.Text.Json`), without the markers and references of the CefGlue based control: a `DateTime` arrives as its
   ISO text and a `byte[]` as Base64 text (not a `Date` / `Uint8Array`), a `Date` returned by `EvaluateScript<object>` is a string, an object that is referenced twice

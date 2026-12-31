@@ -9,11 +9,8 @@ namespace WebViewControl {
 
         private Color backgroundColor = Color.White;
         private bool persistCache;
-        private bool enableErrorLogOnly;
         private bool enableVideoAutoplay = false; 
-        private bool osrEnabled = false;
         private string userAgent;
-        private string logFile;
         private string cachePath = Path.Combine(Path.GetTempPath(), "WebView" + Guid.NewGuid().ToString().Replace("-", null) + DateTime.UtcNow.Ticks);
         private readonly List<KeyValuePair<string, string>> commandLineSwitches = new();
 
@@ -62,44 +59,11 @@ namespace WebViewControl {
             }
         }
 
-        /// <summary>
-        /// Has no effect: the native web views have no such setting. Kept so existing code compiles.
-        /// </summary>
-        public bool EnableErrorLogOnly {
-            get => enableErrorLogOnly;
-            set {
-                EnsureNotLoaded(nameof(EnableErrorLogOnly));
-                enableErrorLogOnly = value;
-            }
-        }
-
         public string UserAgent {
             get => userAgent;
             set {
                 EnsureNotLoaded(nameof(UserAgent));
                 userAgent = value;
-            }
-        }
-
-        /// <summary>
-        /// Has no effect: the native web views have no log file. Kept so existing code compiles. See the WEBVIEW_NATIVE_TRACE environment variable for diagnostics.
-        /// </summary>
-        public string LogFile {
-            get => logFile;
-            set {
-                EnsureNotLoaded(nameof(LogFile));
-                logFile = value;
-            }
-        }
-
-        /// <summary>
-        /// Has no effect: the native web views always render on screen. Kept so existing code compiles.
-        /// </summary>
-        public bool OsrEnabled {
-            get => osrEnabled;
-            set {
-                EnsureNotLoaded(nameof(OsrEnabled));
-                osrEnabled = value;
             }
         }
 
