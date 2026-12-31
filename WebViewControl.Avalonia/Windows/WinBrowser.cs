@@ -126,7 +126,7 @@ namespace WebViewControl.Native.Win {
         // that ignore the certificate errors have their own environment too, so that the decision does not reach the other views.
         // (the environments belong to the UI thread that created them: a WebView2 environment is used from its thread. The views of another
         // UI thread, which WPF accepts once the previous is gone, start their own)
-        private static readonly KeyedTaskCache<EnvironmentKey, CoreWebView2Environment> environments = new KeyedTaskCache<EnvironmentKey, CoreWebView2Environment>(CreateEnvironmentAsync);
+        private static readonly KeyedTaskCache<EnvironmentKey, CoreWebView2Environment> environments = new KeyedTaskCache<EnvironmentKey, CoreWebView2Environment>(CreateWatchedEnvironment);
 
         internal readonly record struct EnvironmentKey(bool IgnoreCertificateErrors);
 
@@ -170,8 +170,10 @@ namespace WebViewControl.Native.Win {
         // the page of the web view whose browser process ended, reloaded in the new web view when the application asked for a reload meanwhile
         private string addressOfEndedBrowser;
         private bool isReloadPending;
-        // a navigation was asked after the browser process ended, before its end was handled: its page is the one to load again
-        private bool navigationAskedOfEndedBrowser;
+        // What the application asked and WebView2 did not start yet (NavigationStarting clears it): when the browser process ends meanwhile, this
+        // is what the new web view does. A call on the web view of a browser process that ended does not always throw, it can do nothing.
+        private string navigationNotStarted;
+        private bool reloadNotStarted;
 
         public WinBrowser(INativeBrowserOwner owner) : base(owner) {
         }
@@ -400,6 +402,24 @@ namespace WebViewControl.Native.Win {
         private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) => environments.Get(key, Thread.CurrentThread);
 
         private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) => environments.Remove(key, task);
+
+        // An environment whose browser process ended is dead: it is forgotten as soon as its process ends, so that the views created from then on
+        // get a new one. Not only when a view handles its ProcessFailed: a view that is disposed (or whose creation fails) before it does would
+        // leave the dead environment to every view that comes after it.
+        private static Task<CoreWebView2Environment> CreateWatchedEnvironment(EnvironmentKey key) {
+            Task<CoreWebView2Environment> task = null;
+            task = CreateAndWatch();
+            return task;
+
+            async Task<CoreWebView2Environment> CreateAndWatch() {
+                var environment = await CreateEnvironmentAsync(key);
+                environment.BrowserProcessExited += (_, e) => {
+                    NativeTrace.Write($"the browser process of a WebView2 environment ended ({e.BrowserProcessExitKind}): the environment is not used anymore");
+                    ClearEnvironmentTask(key, task);
+                };
+                return environment;
+            }
+        }
 
         private static Task<CoreWebView2Environment> CreateEnvironmentAsync(EnvironmentKey key) {
             var settings = WebView.Settings;
@@ -808,12 +828,10 @@ namespace WebViewControl.Native.Win {
                 // this is the page to show again (the one it replaces is not wanted anymore)
                 addressOfEndedBrowser = url;
             }
-            if (!CallLiveBrowser(() => core.Navigate(url), "the navigation")) {
-                // the page asked for is the one the new web view loads, not the one the dead web view was showing (see RememberPageOfEndedBrowser)
-                addressOfEndedBrowser = url;
-                navigationAskedOfEndedBrowser = true;
-                isReloadPending = true;
-            }
+            navigationNotStarted = url;
+            reloadNotStarted = false;
+            // (when the browser process ended, the page asked for is the one the new web view loads: see RememberPageOfEndedBrowser)
+            CallLiveBrowser(() => core.Navigate(url), "the navigation");
         }
 
         private static bool IsBlankAddress(string address) => string.IsNullOrEmpty(address) || address == UrlHelper.AboutBlankUrl;
@@ -825,6 +843,7 @@ namespace WebViewControl.Native.Win {
                 isReloadPending = addressOfEndedBrowser != null;
                 return;
             }
+            reloadNotStarted = true;
             var reloaded = CallLiveBrowser(() => {
                 if (addressOfEndedBrowser != null && IsBlankAddress(core.Source) && Uri.TryCreate(addressOfEndedBrowser, UriKind.Absolute, out _)) {
                     // the web view is created again but its page is not (yet) loaded: reloading the blank page would show nothing
@@ -1005,6 +1024,8 @@ namespace WebViewControl.Native.Win {
         }
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            navigationNotStarted = null;
+            reloadNotStarted = false;
             Guard(() => {
                 authenticationAttempts.Clear();
                 // what started it comes with the event (also the history navigations of the page: history.back(), the mouse buttons)
@@ -1140,9 +1161,18 @@ namespace WebViewControl.Native.Win {
         /// It stays out of the details of the termination, which are reported and logged: an address can carry tokens in its query string.
         /// </summary>
         private void RememberPageOfEndedBrowser() {
-            if (navigationAskedOfEndedBrowser) {
-                navigationAskedOfEndedBrowser = false;
+            var navigation = navigationNotStarted;
+            var reload = reloadNotStarted;
+            navigationNotStarted = null;
+            reloadNotStarted = false;
+            if (navigation != null) {
+                // a navigation the dead web view did not start: its page is the one to show, not the one the dead web view was showing
+                addressOfEndedBrowser = navigation;
+                isReloadPending = true;
                 return;
+            }
+            if (reload) {
+                isReloadPending = true; // a reload the dead web view did not start (the page is the one read below)
             }
             string address;
             try {
@@ -1166,6 +1196,7 @@ namespace WebViewControl.Native.Win {
             if (reload && Uri.TryCreate(address, UriKind.Absolute, out _)) {
                 NativeTrace.Write($"reloading the page of the browser process that ended: {address}");
                 // what the application queued meanwhile (a navigation) runs after this, when the owner is told that the web view is initialized
+                navigationNotStarted = address; // (the new browser process can end too before it starts)
                 if (!CallLiveBrowser(() => core.Navigate(address), "reloading the page of the browser process that ended")) {
                     isReloadPending = true; // the new browser process ended too: the next web view reloads it
                 }
@@ -1175,7 +1206,8 @@ namespace WebViewControl.Native.Win {
         private void ForgetPageOfEndedBrowser() {
             addressOfEndedBrowser = null;
             isReloadPending = false;
-            navigationAskedOfEndedBrowser = false;
+            navigationNotStarted = null;
+            reloadNotStarted = false;
         }
 
         /// <param name="pageOfEndedBrowser">The page of a web view that is already released, whose origin goes with the details (null when the application reads it from the web view).</param>
