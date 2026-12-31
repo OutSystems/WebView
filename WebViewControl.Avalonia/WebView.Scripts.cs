@@ -65,6 +65,13 @@ namespace WebViewControl {
         // instead of waiting for a web view that is not coming, until the timeout and with a message that hides the cause
         private Exception creationFailure;
         private readonly Dictionary<int, ScriptTask> runningEvaluations = new Dictionary<int, ScriptTask>();
+
+        // the scripts executed without waiting for their result that were compiled with eval, in the order they were sent: the page refuses
+        // them when a policy that forbids eval comes in force before they run, and they are then sent again. The page reports nothing when
+        // the compilation succeeds, so a script is forgotten once the page reports on a script sent after it (the page runs them in order),
+        // or when more than MaxSentExecutions were sent since.
+        private readonly Queue<ScriptTask> sentExecutions = new Queue<ScriptTask>();
+        private const int MaxSentExecutions = 256;
         private int nextEvaluationId = 1;
         private bool flushScheduled;
 
@@ -490,14 +497,24 @@ namespace WebViewControl {
             }
 
             ScriptTask task;
+            ScriptTask execution = null;
             lock (pendingScripts) {
-                if (!runningEvaluations.Remove(id, out task)) {
+                // the page ran the scripts sent before this one
+                while (sentExecutions.Count > 0 && sentExecutions.Peek().Id < id) {
+                    sentExecutions.Dequeue();
+                }
+                if (sentExecutions.Count > 0 && sentExecutions.Peek().Id == id) {
+                    execution = sentExecutions.Dequeue();
+                }
+                task = execution;
+                if (task == null && !runningEvaluations.Remove(id, out task)) {
                     return;
                 }
             }
 
-            if (!success && task.Wrapped && !task.Resent && !isDisposing && value.ValueKind == JsonValueKind.Object &&
-                BridgeMessageFilter.TryGetString(value, "name", out var errorName) && errorName == "EvalError") {
+            // only a script that could not be compiled is sent again: one that threw an EvalError itself has run, and must not run twice
+            if (!success && task.Wrapped && !task.Resent && !isDisposing && BridgeMessageFilter.TryGetBoolean(message, "c", out var compiling) && compiling &&
+                value.ValueKind == JsonValueKind.Object && BridgeMessageFilter.TryGetString(value, "name", out var errorName) && errorName == "EvalError") {
                 // the page forbids eval and the context did not say so (see "evalblocked"): the script is sent again, without it
                 pageForbidsEval = true;
                 task.Resent = true;
@@ -505,6 +522,14 @@ namespace WebViewControl {
                     pendingScripts.Enqueue(task);
                 }
                 FlushScripts();
+                return;
+            }
+
+            if (execution != null) {
+                // a script executed without waiting for the result could not be compiled
+                if (!success) {
+                    ForwardUnhandledAsyncException(CreateScriptException(value, message), frameName: string.Empty);
+                }
                 return;
             }
 
@@ -587,6 +612,7 @@ namespace WebViewControl {
             lock (pendingScripts) {
                 running = runningEvaluations.Values.ToArray();
                 runningEvaluations.Clear();
+                sentExecutions.Clear();
             }
             foreach (var task in running) {
                 if (error != null) {
@@ -693,7 +719,16 @@ namespace WebViewControl {
                         continue;
                     }
                     if (task.Completion == null) {
-                        toSend.Add((WrapScriptToExecute(task), 0, task.FunctionName));
+                        // (an id is only needed to send the script again if the page refuses to compile it: see sentExecutions)
+                        var id = pageForbidsEval ? 0 : nextEvaluationId++;
+                        task.Id = id;
+                        if (id != 0) {
+                            sentExecutions.Enqueue(task);
+                            if (sentExecutions.Count > MaxSentExecutions) {
+                                sentExecutions.Dequeue();
+                            }
+                        }
+                        toSend.Add((WrapScriptToExecute(id, task), 0, task.FunctionName));
                     } else {
                         var id = nextEvaluationId++;
                         task.Id = id;
@@ -744,12 +779,18 @@ namespace WebViewControl {
                 : "(0,eval)(" + JavascriptSerializer.Serialize("(function(){" + script + Environment.NewLine + "})") + "+\"\\n//# sourceURL=\"+location.href)";
         }
 
-        private string WrapScriptToExecute(ScriptTask task) =>
-            "(function(){try{" + CompileScript(task) + ".call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
+        // the compilation is reported apart (its failure is marked, the last argument of fail): only a script that could not be compiled may
+        // be sent again, an error thrown by the script itself is its result
+        private string CompileOrFail(int id, ScriptTask task) =>
+            "var f;try{f=" + CompileScript(task) + "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ",true);return}";
+
+        // id: the id under which a compilation failure is reported, 0 when the script is not tracked (its errors are unhandled exceptions)
+        private string WrapScriptToExecute(int id, ScriptTask task) =>
+            "(function(){" + CompileOrFail(id, task) + "try{f.call(window)}catch(e){window.__rv.fail(0,e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 
         // the script is the body of a function, so it can return a value (that can also be a promise)
         private string WrapScriptToEvaluate(int id, ScriptTask task) =>
-            "(function(){try{var r=" + CompileScript(task) + ".call(window);" +
+            "(function(){" + CompileOrFail(id, task) + "try{var r=f.call(window);" +
             "Promise.resolve(r).then(function(v){window.__rv.reply(" + id + ",v)},function(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")})" +
             "}catch(e){window.__rv.fail(" + id + ",e," + JavascriptSerializer.Serialize(task.FunctionName) + ")}})();";
 

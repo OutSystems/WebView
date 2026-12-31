@@ -23,6 +23,7 @@ launchSettings.json
 *.cache
 .npm-install-stamp
 **/TestResults.xml
+**/TestResult.xml
 
 .idea
 WebViewControl/FodyWeavers.xsd

@@ -41,11 +41,13 @@ dotnet test tests/Tests.WebView/Tests.WebView.csproj --no-build --filter "FullyQ
 - **Frame settings** (keyboard, context menu, file dialogs) are applied in every frame by the first block of `NativeBridge.js`; the top frame hands them down with `postMessage`.
   The bridge itself (registered objects, script results) only runs in the top frame.
 - **Completions run once.** A deferral, an Objective-C completion block or a resource request must be completed exactly once, whatever the handler of the application
-  does (use `Native/OnceOnly.cs`), and never touched after the view is disposed.
+  does (use `Native/OnceOnly.cs`). After the view is disposed, a WebView2 deferral or resource request is not touched any more, but a WebKit
+  completion block (navigation and UI delegates, dialogs) is still called once: WebKit requires it, and the page stays blocked without it.
 - **Windows environments.** One WebView2 environment (browser process and user data folder) exists per value of "ignore certificate
   errors" (folder suffix `-nocertcheck`): it is decided when the view is created. `--disable-web-security` is never passed (`IsSecurityDisabled` adds CORS headers, see `Native/CorsResourceFetcher.cs`). A failed environment must not be cached.
 - **Scripts only run in the main frame.** The `EvaluateScript*`, `ExecuteScript*` and `...InFrame` methods throw `NotSupportedException` for a named frame.
-- **WPF supports one UI thread** (`UIThread.Capture` refuses a view created in another one).
+- **WPF supports one UI thread at a time** (`UIThread.Capture` refuses a view created in another UI thread while the dispatcher it captured runs; once that
+  dispatcher shuts down, the next view captures its own).
 - Disposal: abort the pending scripts as soon as it starts (`InnerDispose`), or a pending call that awaits a script never ends.
 
 - **`internal` members are used from other repositories.** `InternalsVisibleTo` (see `Properties/AssemblyInfo.cs`) grants other assemblies access, for example to `WebView.InitializeBrowser`.

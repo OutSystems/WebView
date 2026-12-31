@@ -800,8 +800,9 @@
         },
 
         // fn: name of the function being executed (the arguments are not reported, they can contain sensitive information)
-        fail: function (id, error, fn) {
-            post({ t: "res", id: id, ok: false, v: describeError(error), fn: fn || "" });
+        // compiling: the script could not be compiled, it did not run (native sends it again when the page refused eval)
+        fail: function (id, error, fn, compiling) {
+            post({ t: "res", id: id, ok: false, v: describeError(error), fn: fn || "", c: !!compiling });
         },
 
         // ---- configuration ---------------------------------------------------------------------------------------
