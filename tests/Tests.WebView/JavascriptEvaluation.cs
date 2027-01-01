@@ -520,6 +520,16 @@ namespace Tests.WebView {
                 var (second, secondWindow) = await ShowViewIgnoringCertificateErrors();
                 try {
                     Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) second.NativeBrowser).BrowserProcessId);
+
+                    // a page of the application: the blank page of a new view has no script context on WebView2 (about: is not bridged)
+                    var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    second.Navigated += (url, frameName) => {
+                        if (url != UrlHelper.AboutBlankUrl) {
+                            loaded.TrySetResult(true);
+                        }
+                    };
+                    second.LoadHtml("<html><body>second</body></html>");
+                    await WaitFor(loaded.Task, "The page of the new view was not loaded (Navigated was not raised)");
                     Assert.AreEqual(2, await second.EvaluateScript<int>("return 1 + 1", timeout: TimeSpan.FromSeconds(30)));
                 } finally {
                     second.Dispose();
