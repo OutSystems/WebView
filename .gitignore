@@ -12,6 +12,7 @@ Debug/
 .vs/config/applicationhost.config
 .vs/
 *.js
+!WebViewControl.Avalonia/Resources/NativeBridge.js
 *.tgz
 *.css
 *.scss.d.ts
@@ -22,6 +23,7 @@ launchSettings.json
 *.cache
 .npm-install-stamp
 **/TestResults.xml
+**/TestResult.xml
 
 .idea
 WebViewControl/FodyWeavers.xsd

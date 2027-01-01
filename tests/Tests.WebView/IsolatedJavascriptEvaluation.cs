@@ -11,6 +11,18 @@ namespace Tests.WebView {
 
         protected override void InitializeView() => base.InitializeView();
 
+        protected override WebViewControl.WebView CreateView() => new ProtectedMethodsView();
+
+        // reaches the protected script methods of the view
+        private sealed class ProtectedMethodsView : WebViewControl.WebView {
+
+            public void CallExecuteScriptFunctionWithSerializedParamsInFrame(string functionName, string frameName, params object[] args) =>
+                ExecuteScriptFunctionWithSerializedParamsInFrame(functionName, frameName, args);
+
+            public Task<T> CallEvaluateScriptFunctionWithSerializedParamsInFrame<T>(string functionName, string frameName, params object[] args) =>
+                EvaluateScriptFunctionWithSerializedParamsInFrame<T>(functionName, frameName, args);
+        }
+
         protected override Task AfterInitializeView() {
             return Task.CompletedTask;
         }
@@ -192,6 +204,87 @@ namespace Tests.WebView {
                 var y = await TargetView.EvaluateScript<int>("return test.y", "");
                 Assert.AreEqual(1, x);
                 Assert.AreEqual(2, y);
+            });
+        }
+
+        [Test(Description = "Scripts aimed at a frame other than the main frame fail instead of silently doing nothing")]
+        public async Task ScriptsInNamedFramesAreNotSupported() {
+            await Run(async () => {
+                await Load("<html><body><iframe name='test' srcdoc='<html><body></body></html>'></iframe></body></html>");
+
+                await Assertions.AssertThrows<NotSupportedException>(async () => await TargetView.EvaluateScript<int>("return 1", "test"));
+                await Assertions.AssertThrows<NotSupportedException>(async () => await TargetView.EvaluateScriptFunctionInFrame<int>("Math.abs", "test", "1"));
+                Assert.Throws<NotSupportedException>(() => TargetView.ExecuteScript("1", "test"));
+                Assert.Throws<NotSupportedException>(() => TargetView.ExecuteScriptFunctionInFrame("Math.abs", "test", "1"));
+            });
+        }
+
+        [Test(Description = "The protected script methods and loading an address also refuse a frame other than the main frame")]
+        public async Task OtherEntryPointsRefuseNamedFrames() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                Assert.Throws<NotSupportedException>(() => TargetView.LoadUrl("about:blank", "test"));
+                var view = (ProtectedMethodsView) TargetView;
+                Assert.Throws<NotSupportedException>(() => view.CallExecuteScriptFunctionWithSerializedParamsInFrame("Math.abs", "test", 1));
+                // (a method that returns a task fails the task)
+                await Assertions.AssertThrows<NotSupportedException>(async () => await view.CallEvaluateScriptFunctionWithSerializedParamsInFrame<int>("Math.abs", "test", 1));
+            });
+        }
+
+        [Test(Description = "An empty frame name is the main frame, not a frame")]
+        public async Task EmptyFrameNameIsTheMainFrame() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1", ""));
+                Assert.AreEqual(2, await TargetView.EvaluateScript<int>("return 1 + 1", null));
+            });
+        }
+
+        [Test(Description = "A synchronous wait whose view is disposed meanwhile throws, instead of returning the default value as if the page had answered")]
+        public async Task SynchronousWaitThrowsWhenTheViewIsDisposed() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var view = TargetView;
+                // disposed by an event that the wait processes, as a click that closes the tab of the view would: here the navigation that the page starts
+                view.BeforeNavigate += request => {
+                    request.Cancel();
+                    view.Dispose();
+                };
+                var evaluation = view.EvaluateScript<bool>(
+                    "setTimeout(function () { location.href = 'https://example.invalid/'; }, 100); return new Promise(function () {})",
+                    timeout: TimeSpan.FromSeconds(20));
+
+                Assert.Throws<ObjectDisposedException>(() => view.WaitForResult(evaluation));
+            });
+        }
+
+        [Test(Description = "A synchronous wait on a view that is already disposed, in the UI thread or outside it, throws instead of returning the default value")]
+        public async Task SynchronousWaitOnADisposedViewThrows() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var view = TargetView;
+                var evaluation = view.EvaluateScript<bool>("return new Promise(function () {})", timeout: TimeSpan.FromSeconds(20));
+                view.Dispose();
+
+                Assert.Throws<ObjectDisposedException>(() => view.WaitForResult(evaluation));
+                // (the methods of the registered objects run outside the UI thread)
+                await Assertions.AssertThrows<ObjectDisposedException>(async () => await Task.Run(() => view.WaitForResult(evaluation)));
+            });
+        }
+
+        [Test(Description = "A script that returns something that cannot be serialized (a function) completes instead of waiting forever")]
+        public async Task EvaluationOfAFunctionCompletes() {
+            await Run(async () => {
+                await Load("<html><body></body></html>");
+
+                var evaluation = TargetView.EvaluateScript<object>("return function () {}");
+
+                Assert.AreSame(evaluation, await Task.WhenAny(evaluation, Task.Delay(TimeSpan.FromSeconds(10))), "the evaluation did not complete");
+                Assert.IsNull(await evaluation);
             });
         }
     }
