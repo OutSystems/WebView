@@ -37,6 +37,21 @@ namespace WebViewControl {
             return uri.IsDefaultPort ? $"{uri.Scheme}://{uri.Host}" : $"{uri.Scheme}://{uri.Host}:{uri.Port}";
         }
 
+        /// <summary>
+        /// Whether two addresses are the same page, as a web view reports them: it gives the canonical form of the address it was asked for
+        /// (a lowercase host, a slash after it, the default port removed).
+        /// </summary>
+        public static bool IsSameAddress(string url, string otherUrl) {
+            if (url == null || otherUrl == null) {
+                return false;
+            }
+            if (url == otherUrl) {
+                return true;
+            }
+            return Uri.TryCreate(url, UriKind.Absolute, out var uri) && Uri.TryCreate(otherUrl, UriKind.Absolute, out var otherUri) &&
+                   uri.AbsoluteUri == otherUri.AbsoluteUri;
+        }
+
         public static void OpenInExternalBrowser(string url) {
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
                 Process.Start("explorer", "\"" + url + "\"");

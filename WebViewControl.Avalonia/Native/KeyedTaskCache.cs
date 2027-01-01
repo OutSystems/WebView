@@ -47,6 +47,13 @@ namespace WebViewControl.Native {
             }
         }
 
+        /// <summary>Whether a task is kept for the key (requested by the owner that is current).</summary>
+        public bool Contains(TKey key) {
+            lock (tasks) {
+                return tasks.ContainsKey(key);
+            }
+        }
+
         public void Clear() {
             lock (tasks) {
                 tasks.Clear();

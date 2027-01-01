@@ -235,9 +235,10 @@ still attaches the inspector.
   must use a custom scheme. `http(s)` resources still load from the network (see [7.3](#73-https-resources-the-application-served-itself)).
 * **Request headers cannot be changed** (`SetHeader*` only change the copy handlers see). **Redirects** to `http(s)` are followed by WebView2 and fetched by the control on macOS ([3.1](#31-resources-embedded-custom-local)).
 * **Drag events**: macOS reports the full paths and the text when the drag enters; Windows only reports the files, with empty paths until they are dropped.
-  **Downloads events are not raised** (they are marked obsolete).
+  **Downloads are not supported**: WebView2 cancels them (nothing reaches the Downloads folder), and the downloads events are not raised (they are marked obsolete).
 * **Scripts in frames** (`EvaluateScript*`, `ExecuteScript*`, `...InFrame`) throw `NotSupportedException` for any frame other than the main frame; the cef based control ran them in the named frame.
-* **JavaScript dialogs** (`alert/confirm/prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
+* **JavaScript dialogs** (`alert/confirm/prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event. `beforeunload` leaves the page without asking.
+* **`BeforeNavigate`**: `Request.Method` is always `GET` on Windows (WebView2 does not tell the method of a navigation).
 * **Synchronous waits on the UI thread** pump a nested event loop ([3.5](#35-threading-and-synchronous-waits)).
 * **Keyboard events** go straight to the native view (they do not pass through Avalonia).
 * **`OsrEnabled`, `LogFile` and `EnableErrorLogOnly` were removed** from `GlobalSettings`: code that sets them no longer compiles, and the line can be deleted.

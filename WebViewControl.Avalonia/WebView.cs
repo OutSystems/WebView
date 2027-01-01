@@ -41,6 +41,7 @@ namespace WebViewControl {
 
         /// <summary>
         /// NOTE: This event is raised in the UI thread, inside the decision about the navigation: what it does delays the navigation, and a script that waits for the page started from it does not complete until it returns.
+        /// On Windows the <see cref="Request.Method"/> of the navigation is always "GET" (WebView2 does not tell it).
         /// </summary>
         public event BeforeNavigateEventHandler BeforeNavigate;
 

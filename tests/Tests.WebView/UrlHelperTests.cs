@@ -23,5 +23,23 @@ namespace Tests.WebView {
         public void OnlyTheOriginIsReported(string url, string expected) {
             Assert.AreEqual(expected, UrlHelper.GetOriginToReport(url));
         }
+
+        [TestCase("https://app.test", "https://app.test/", true)]
+        [TestCase("HTTPS://APP.TEST:443/page?x=1", "https://app.test/page?x=1", true)]
+        [TestCase("https://app.test/page#a", "https://app.test/page#a", true)]
+        [TestCase("embedded://webview/view.html", "embedded://webview/view.html", true)]
+        [TestCase("https://app.test/page", "https://app.test/other", false)]
+        [TestCase("https://app.test/page?x=1", "https://app.test/page?x=2", false)]
+        [TestCase("https://app.test/page", "https://app.test/page#a", false)]
+        [TestCase("about:blank", "about:blank", true)]
+        [TestCase("not an address", "not an address", true)]
+        [TestCase("not an address", "https://app.test/", false)]
+        [TestCase(null, "https://app.test/", false)]
+        [TestCase(null, null, false)]
+        [Test(Description = "A navigation is recognized in the canonical address the web view reports for it")]
+        public void TheSameAddressIsRecognizedInItsCanonicalForm(string url, string otherUrl, bool expected) {
+            Assert.AreEqual(expected, UrlHelper.IsSameAddress(url, otherUrl));
+            Assert.AreEqual(expected, UrlHelper.IsSameAddress(otherUrl, url));
+        }
     }
 }

@@ -279,6 +279,9 @@ namespace WebViewControl.Native.Win {
 
         // Identifies the creation in progress: the browser process can end while a creation awaits, and the one that replaces it must not be mixed up with it
         private int creationId;
+        // the web view listens to the end of its browser process (ProcessFailed), which creates it again: until then, a creation that finds the process
+        // ended has to create it again itself
+        private bool isListeningToProcessFailure;
 
         private async void CreateAsync() {
             var id = ++creationId;
@@ -311,7 +314,12 @@ namespace WebViewControl.Native.Win {
                 controller = created;
                 NativeTrace.Write("the WebView2 controller was created");
                 core = controller.CoreWebView2;
+                // the process of the web view that was replaced is not this one: until it is read, the process of this one is not known
+                lastBrowserProcessId = 0;
                 lastBrowserProcessId = core.BrowserProcessId;
+                // first, with nothing awaited before: a browser process that ends from now on is handled by OnProcessFailed
+                core.ProcessFailed += OnProcessFailed;
+                isListeningToProcessFailure = true;
                 await InitializeAsync();
                 if (disposed || id != creationId) {
                     return;
@@ -328,10 +336,19 @@ namespace WebViewControl.Native.Win {
                     NativeTrace.Write("the creation of the web view was replaced by another one: " + e.Message);
                     return;
                 }
-                if (!disposed && IsEndedBrowserError(e) && core != null && HasBrowserProcessEnded()) {
+                if (!disposed && IsEndedBrowserError(e) && core != null && isListeningToProcessFailure && HasBrowserProcessEnded()) {
                     // the browser process ended while the web view was being set up: its ProcessFailed, which this web view already listens to,
                     // is posted to the UI thread and creates it again (and keeps the page to reload). Releasing it here would drop that handler.
                     NativeTrace.Write("the browser process ended while the web view was being created, it is created again when that is handled: " + e.Message);
+                    return;
+                }
+                // a web view whose process cannot even be read is dead
+                if (!disposed && IsEndedBrowserError(e) && core != null && !isListeningToProcessFailure && (lastBrowserProcessId == 0 || HasBrowserProcessEnded())) {
+                    // it ended before the web view listened to it: no ProcessFailed comes, so it is created again here (within the same limit)
+                    NativeTrace.Write("the browser process ended before the web view listened to its end, creating the web view again: " + e.Message);
+                    ForgetEndedEnvironment();
+                    ReleaseEndedBrowser();
+                    RestartAfterBrowserProcessExit();
                     return;
                 }
                 NativeTrace.Write("creating the web view failed: " + e);
@@ -402,6 +419,9 @@ namespace WebViewControl.Native.Win {
         private static Task<CoreWebView2Environment> GetEnvironmentTask(EnvironmentKey key) => environments.Get(key, Thread.CurrentThread);
 
         private static void ClearEnvironmentTask(EnvironmentKey key, Task<CoreWebView2Environment> task) => environments.Remove(key, task);
+
+        /// <summary>Whether the views created from now on with this setting get an environment that is already kept (for the tests).</summary>
+        internal static bool IsEnvironmentKept(bool ignoreCertificateErrors) => environments.Contains(new EnvironmentKey(ignoreCertificateErrors));
 
         // An environment whose browser process ended is dead: it is forgotten as soon as its process ends, so that the views created from then on
         // get a new one. Not only when a view handles its ProcessFailed: a view that is disposed (or whose creation fails) before it does would
@@ -629,7 +649,7 @@ namespace WebViewControl.Native.Win {
             core.SourceChanged += OnSourceChanged; // also the url changes without a navigation (history.pushState, fragments)
             core.HistoryChanged += OnHistoryChanged; // what can go back or forward changes with it, and the source event comes first
             core.NewWindowRequested += OnNewWindowRequested;
-            core.ProcessFailed += OnProcessFailed;
+            core.DownloadStarting += OnDownloadStarting;
             core.WebMessageReceived += OnWebMessageReceived;
             core.ScriptDialogOpening += OnScriptDialogOpening;
             core.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
@@ -1024,8 +1044,15 @@ namespace WebViewControl.Native.Win {
         }
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e) {
-            navigationNotStarted = null;
-            reloadNotStarted = false;
+            // Only the navigation that was asked: WebView2 raises this some time after Navigate, so the start of an earlier one (the reload after
+            // a restart, a navigation of the page) can come after the application asked for another one, which has not started yet.
+            if (navigationNotStarted != null && UrlHelper.IsSameAddress(e.Uri, navigationNotStarted)) {
+                navigationNotStarted = null;
+            }
+            // (a reload of a new web view whose page is not loaded yet navigates to the page of the ended one: see Reload)
+            if (reloadNotStarted && (UrlHelper.IsSameAddress(e.Uri, core?.Source) || UrlHelper.IsSameAddress(e.Uri, addressOfEndedBrowser))) {
+                reloadNotStarted = false;
+            }
             Guard(() => {
                 authenticationAttempts.Clear();
                 // what started it comes with the event (also the history navigations of the page: history.back(), the mouse buttons)
@@ -1049,7 +1076,14 @@ namespace WebViewControl.Native.Win {
             Guard(() => {
                 var address = Address;
                 if (!string.IsNullOrEmpty(address) && address != UrlHelper.AboutBlankUrl) {
-                    ForgetPageOfEndedBrowser(); // the page that was reloaded (or the one the application loaded instead) is shown: the previous one is not needed
+                    // the page that was reloaded (or the one the application loaded instead) is shown: the previous one is not needed
+                    addressOfEndedBrowser = null;
+                    isReloadPending = false;
+                    // What the application asked and did not start yet stays, unless it is this page: the page that commits can be an earlier one
+                    // (the application asked for another while it was loading). The reload not started yet is cleared when it starts.
+                    if (UrlHelper.IsSameAddress(address, navigationNotStarted)) {
+                        navigationNotStarted = null;
+                    }
                 }
                 owner.OnAddressChanged(address);
                 owner.OnNavigationCommitted(address);
@@ -1085,26 +1119,32 @@ namespace WebViewControl.Native.Win {
             Guard(() => owner.OnPopupRequested(e.Uri));
         }
 
+        /// <summary>How many confirmations of leaving a page (beforeunload) were accepted (for the tests).</summary>
+        internal int AcceptedLeavePageConfirmations { get; private set; }
+
+        /// <summary>How many downloads were cancelled (for the tests).</summary>
+        internal int CancelledDownloads { get; private set; }
+
+        private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e) {
+            // Downloads are not supported (as with WKWebView): without this, WebView2 writes the file to the Downloads folder of the user,
+            // asked by any frame (<a download>, a response served as an attachment), without the application knowing
+            e.Cancel = true;
+            e.Handled = true; // no download flyout either
+            CancelledDownloads++;
+            NativeTrace.Write("a download was cancelled: downloads are not supported");
+        }
+
         private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e) {
-            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && environmentTask != null) {
-                // The environment of this view is dead: the views created from now on need a new one. Only this one: the environments of the
-                // other browser processes are alive, and every view of the dead process gets this event, after one of them may have created the new one.
-                ClearEnvironmentTask(environmentKey, environmentTask);
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                ForgetEndedEnvironment();
             }
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
                 var reason = e.Reason == CoreWebView2ProcessFailedReason.OutOfMemory ? ProcessTerminationReason.OutOfMemory :
                              e.Reason == CoreWebView2ProcessFailedReason.Terminated ? ProcessTerminationReason.Killed : ProcessTerminationReason.Crashed;
                 var restart = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !disposed;
                 if (restart) {
-                    // the controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout,
-                    // the parent window of a tab switch) throws, so they are released and created again in a new browser process. Before the
-                    // application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
-                    isInitialized = false;
-                    CancelFetches();
-                    creationId++; // a creation in progress is over: the one that restarts is the current one
-                    Guard(RememberPageOfEndedBrowser);
-                    Guard(ReleaseController);
-                    isCreating = false;
+                    // Before the application is told: what its handler does (a navigation, a script) waits for the new web view instead of reaching the dead one
+                    ReleaseEndedBrowser();
                 }
                 // after the page is remembered: the web view of a browser process that ended is released, and cannot tell its page anymore
                 var details = DescribeProcessFailure(e, restart ? addressOfEndedBrowser : null);
@@ -1116,6 +1156,27 @@ namespace WebViewControl.Native.Win {
                 // the other failures (an unresponsive renderer, a utility process...) are not reported to the application
                 NativeTrace.Write($"process failure ignored: {e.ProcessFailedKind} ({e.Reason}, exit code {e.ExitCode})");
             }
+        }
+
+        private void ForgetEndedEnvironment() {
+            if (environmentTask != null) {
+                // The environment of this view is dead: the views created from now on need a new one. Only this one: the environments of the
+                // other browser processes are alive, and every view of the dead process gets this event, after one of them may have created the new one.
+                ClearEnvironmentTask(environmentKey, environmentTask);
+            }
+        }
+
+        /// <summary>
+        /// The controller and the web view of a browser process that ended are dead: any call on them (the bounds of the next layout, the parent
+        /// window of a tab switch) throws, so they are released, keeping the page they showed, to be created again in a new browser process.
+        /// </summary>
+        private void ReleaseEndedBrowser() {
+            isInitialized = false;
+            CancelFetches();
+            creationId++; // a creation in progress is over: the one that restarts is the current one
+            Guard(RememberPageOfEndedBrowser);
+            Guard(ReleaseController);
+            isCreating = false;
         }
 
         // A browser process that keeps ending (a broken runtime, a policy that kills it) must not be started again forever: after this many
@@ -1265,14 +1326,21 @@ namespace WebViewControl.Native.Win {
             }
 
             Guard(() => {
+                if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload) {
+                    // The confirmation of leaving the page is not a dialog of the application (it has no kind for it, and WKWebView leaves without asking):
+                    // the page is left. Declining would keep it, silently cancelling the navigation of the application.
+                    AcceptedLeavePageConfirmations++;
+                    Finish(true, null);
+                    return;
+                }
+
                 var kind = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? JavascriptDialogKind.Prompt :
                            e.Kind == CoreWebView2ScriptDialogKind.Confirm ? JavascriptDialogKind.Confirm : JavascriptDialogKind.Alert;
 
                 var handled = owner.OnJavascriptDialog(kind, e.Message, e.DefaultText, Finish);
 
                 if (!handled) {
-                    // dismissed, except the confirmation of leaving the page: declining it would keep the page, silently cancelling the navigation of the application
-                    Finish(e.Kind == CoreWebView2ScriptDialogKind.Beforeunload, null);
+                    Finish(false, null); // dismissed
                 }
             }, () => Finish(false, null)); // the handler of the owner failed: dismiss it
         }
@@ -1398,6 +1466,7 @@ namespace WebViewControl.Native.Win {
             core = null;
             var closed = controller;
             controller = null;
+            isListeningToProcessFailure = false;
             isLoading = false; // the navigation in progress ended with the web view
 
             if (released != null) {
@@ -1411,6 +1480,7 @@ namespace WebViewControl.Native.Win {
                     released.SourceChanged -= OnSourceChanged;
                     released.HistoryChanged -= OnHistoryChanged;
                     released.NewWindowRequested -= OnNewWindowRequested;
+                    released.DownloadStarting -= OnDownloadStarting;
                     released.ProcessFailed -= OnProcessFailed;
                     released.WebMessageReceived -= OnWebMessageReceived;
                     released.ScriptDialogOpening -= OnScriptDialogOpening;

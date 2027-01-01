@@ -416,10 +416,17 @@ namespace Tests.WebView {
             });
         }
 
-        [Test(Description = "WebView2: the confirmation of leaving a page that has a beforeunload handler is accepted when the application does not handle dialogs, so its navigation is not lost")]
-        public async Task NavigationLeavesAPageWithABeforeUnloadHandlerWhenDialogsAreNotHandled() {
+        [TestCase(false)]
+        [TestCase(true)]
+        [Test(Description = "WebView2: the confirmation of leaving a page that has a beforeunload handler is accepted, and not shown to the application as a dialog of the page, so its navigation is not lost")]
+        public async Task NavigationLeavesAPageWithABeforeUnloadHandler(bool applicationHandlesDialogs) {
             IgnoreUnlessWebView2();
             await Run(async () => {
+                string dialogShown = null;
+                if (applicationHandlesDialogs) {
+                    // (a subscriber that never closes the dialog: the navigation would wait for it)
+                    TargetView.JavacriptDialogShown += (text, closeDialog) => dialogShown = text ?? "";
+                }
                 await Load("<html><body>before<script>window.addEventListener('beforeunload', function (e) { e.preventDefault(); e.returnValue = ''; });</script></body></html>");
 
                 // the page only shows the confirmation after the user interacted with it (a script cannot make that gesture)
@@ -432,7 +439,128 @@ namespace Tests.WebView {
                 TargetView.LoadHtml("<html><body>after</body></html>");
                 await WaitFor(navigated, "The navigation was cancelled by the confirmation of leaving the page (Navigated was not raised)");
                 Assert.AreEqual("after", await WaitForPageText(BodyTextScript, "after"));
+                Assert.AreEqual(1, browser.AcceptedLeavePageConfirmations, "The page did not ask to confirm leaving it (the test did not exercise it)");
+                Assert.IsNull(dialogShown, "the confirmation of leaving the page was shown to the application as a dialog of the page");
             });
+        }
+
+        [Test(Description = "WebView2: a browser process that keeps ending is not started again forever: after 3 restarts within a minute the view is not created again, and what waits for it fails with the reason")]
+        public async Task BrowserProcessThatKeepsEndingIsNotStartedAgainForever() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+                var initializations = 0;
+                var terminations = 0;
+                var notCreatedAgain = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // every new web view ends as soon as it is initialized: 4 terminations within a minute, the fourth is not restarted
+                void OnInitialized() {
+                    if (++initializations <= 3) {
+                        System.Diagnostics.Process.GetProcessById((int) browser.BrowserProcessId).Kill();
+                    }
+                }
+                TargetView.WebViewInitialized += OnInitialized;
+                try {
+                    await WithUnhandledExceptionHandling(async () => {
+                        System.Diagnostics.Process.GetProcessById((int) browser.BrowserProcessId).Kill();
+                        await WaitFor(notCreatedAgain.Task, "The view was not given up after the browser process kept ending");
+
+                        var exception = await Assertions.AssertThrows<InvalidOperationException>(async () => await TargetView.EvaluateScript<int>("return 1", timeout: TimeSpan.FromSeconds(30)));
+                        Assert.AreSame(await notCreatedAgain.Task, exception, "what waits for the view fails with the reason it is not created again");
+                    },
+                    e => {
+                        if (e is RenderProcessCrashedException || e is RenderProcessKilledException) {
+                            terminations++;
+                        } else if (e is InvalidOperationException && e.Message.Contains("is not created again")) {
+                            notCreatedAgain.TrySetResult(e);
+                        }
+                        return true;
+                    });
+                } finally {
+                    TargetView.WebViewInitialized -= OnInitialized;
+                }
+
+                Assert.AreEqual(4, terminations, "every termination is reported");
+                Assert.AreEqual(3, initializations, "the view is created again 3 times, not after the fourth termination");
+                Assert.IsFalse(browser.IsCreated);
+            });
+        }
+
+        [Test(Description = "WebView2: an environment whose browser process ended is not given to the views created after it, also when no view handled the end (its only view was disposed before)")]
+        public async Task EnvironmentWhoseBrowserProcessEndedUnhandledIsNotReused() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                // the views that ignore certificate errors have their own environment: no other view of the tests shares it
+                var (first, firstWindow) = await ShowViewIgnoringCertificateErrors();
+                var processId = ((WebViewControl.Native.Win.WinBrowser) first.NativeBrowser).BrowserProcessId;
+                try {
+                    Assert.IsTrue(WebViewControl.Native.Win.WinBrowser.IsEnvironmentKept(ignoreCertificateErrors: true));
+
+                    // killed and disposed in the same turn of the UI thread: the ProcessFailed of the view, posted to it, never reaches it
+                    // (polled with Sleep: a wait of the process, in this STA thread, would pump the messages that deliver it)
+                    using (var process = System.Diagnostics.Process.GetProcessById((int) processId)) {
+                        process.Kill();
+                        var deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (!process.HasExited && DateTime.UtcNow < deadline) {
+                            System.Threading.Thread.Sleep(10);
+                        }
+                        Assert.IsTrue(process.HasExited, "The browser process did not end");
+                    }
+                    first.Dispose();
+                } finally {
+                    firstWindow.Close();
+                }
+
+                var evictionDeadline = DateTime.UtcNow.AddSeconds(20);
+                while (WebViewControl.Native.Win.WinBrowser.IsEnvironmentKept(ignoreCertificateErrors: true) && DateTime.UtcNow < evictionDeadline) {
+                    await Task.Delay(100);
+                }
+                Assert.IsFalse(WebViewControl.Native.Win.WinBrowser.IsEnvironmentKept(ignoreCertificateErrors: true), "The environment whose browser process ended is still given to new views");
+
+                var (second, secondWindow) = await ShowViewIgnoringCertificateErrors();
+                try {
+                    Assert.AreNotEqual(processId, ((WebViewControl.Native.Win.WinBrowser) second.NativeBrowser).BrowserProcessId);
+                    Assert.AreEqual(2, await second.EvaluateScript<int>("return 1 + 1", timeout: TimeSpan.FromSeconds(30)));
+                } finally {
+                    second.Dispose();
+                    secondWindow.Close();
+                }
+            });
+        }
+
+        [Test(Description = "WebView2: a download asked by the page is cancelled: nothing is written to the Downloads folder of the user")]
+        public async Task DownloadsAreCancelled() {
+            IgnoreUnlessWebView2();
+            await Run(async () => {
+                var browser = (WebViewControl.Native.Win.WinBrowser) TargetView.NativeBrowser;
+                var fileName = "webview-test-" + Guid.NewGuid().ToString("N") + ".txt";
+                var downloadsFolder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+                await Load($"<html><body><a id='download' href='data:text/plain,downloaded' download='{fileName}'>download</a></body></html>");
+                // (in the page that was loaded: RunScript loads a document of its own)
+                Assert.IsTrue(await TargetView.EvaluateScript<bool>("document.getElementById('download').click(); return true"));
+
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (browser.CancelledDownloads == 0 && DateTime.UtcNow < deadline) {
+                    await Task.Delay(100);
+                }
+                Assert.AreEqual(1, browser.CancelledDownloads, "The download was not started, or not cancelled");
+                await Task.Delay(500); // (a download that was not cancelled is written meanwhile)
+                Assert.IsFalse(System.IO.File.Exists(System.IO.Path.Combine(downloadsFolder, fileName)), "The download was written to the Downloads folder");
+            });
+        }
+
+        /// <summary>
+        /// Shows another view that ignores certificate errors, in its own window, and waits for it to be initialized.
+        /// </summary>
+        private async Task<(WebViewControl.WebView view, Avalonia.Controls.Window window)> ShowViewIgnoringCertificateErrors() {
+            var view = new WebViewControl.WebView { IgnoreCertificateErrors = true };
+            var initialized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.WebViewInitialized += () => initialized.TrySetResult(true);
+            var window = new Avalonia.Controls.Window { Title = CurrentTestName, Content = view };
+            window.Show();
+            await WaitFor(initialized.Task, "The other view was not initialized");
+            return (view, window);
         }
 
         private const string EmbeddedPageTextScript = "return document.documentElement.innerText";

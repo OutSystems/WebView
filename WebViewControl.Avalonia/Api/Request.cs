@@ -16,6 +16,10 @@ namespace WebViewControl {
             IsMainFrame = isMainFrame;
         }
 
+        /// <summary>
+        /// The HTTP method of the request. In <see cref="WebView.BeforeNavigate"/> on Windows it is always "GET": WebView2 does not tell the method
+        /// of a navigation (a form posted with POST reports "GET" too). macOS reports the real one.
+        /// </summary>
         public string Method { get; }
 
         public string Url => urlOverride ?? url;

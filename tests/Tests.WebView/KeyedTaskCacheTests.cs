@@ -76,5 +76,17 @@ namespace Tests.WebView {
 
             Assert.AreNotSame(first, cache.Get("a", owner));
         }
+
+        [Test(Description = "A key is kept from its request until its task is removed")]
+        public void KeyIsKeptUntilItsTaskIsRemoved() {
+            var cache = CreateCache(key => Task.FromResult(1));
+            Assert.IsFalse(cache.Contains("a"));
+
+            var task = cache.Get("a", new object());
+            Assert.IsTrue(cache.Contains("a"));
+
+            cache.Remove("a", task);
+            Assert.IsFalse(cache.Contains("a"));
+        }
     }
 }

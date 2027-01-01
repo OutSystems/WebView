@@ -64,12 +64,15 @@ Things that behave differently or are not available (yet):
 * **Drag of files/text** (`FilesDragging`, `TextDragging`, internal events): on macOS the full paths and the text are reported when the drag enters. On
   Windows only the files are reported (a page cannot read their paths before the drop): the paths are empty when the drag enters and are filled in when
   the files are dropped. Only the frames of the application (its own schemes) or with the origin of the top document can report drags and drops.
-  The **downloads** events are never raised (they are marked obsolete).
+  **Downloads** are not supported: on Windows every download is cancelled (nothing is written to the Downloads folder), WKWebView does not start them,
+  and the downloads events are never raised (they are marked obsolete).
 * **Scripts in frames**: scripts only run in the main frame. `EvaluateScript*`, `ExecuteScript*` and the `...InFrame` methods throw `NotSupportedException`
   for any other frame name (the cef based control could run them in a named frame); `LoadUrl` in a frame throws too.
 * **Resource types**: `ResourceRequest.ResourceType` is always set on Windows; on macOS it is taken from the fetch metadata of the request when WebKit sends it,
   and is `Unknown` otherwise.
 * JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed unless something subscribes to the (internal) `JavacriptDialogShown` event.
+  The confirmation of leaving a page (`beforeunload`) is never shown nor raised: the page is left, on both.
+* **`BeforeNavigate`** reports `Request.Method` as `GET` for every navigation on Windows (WebView2 does not tell the method); macOS reports the real one.
 * Keyboard events go directly to the native view (they do not pass through Avalonia). While keyboard input is disabled (`IsKeyboardInputDisabled`) the page discards them.
 * `GlobalSettings`: `OsrEnabled`, `LogFile` and `EnableErrorLogOnly` were removed (the native web views always render on screen and have no log file: see `WEBVIEW_NATIVE_TRACE`). On macOS the command line switches and `CachePath` are ignored (WKWebView controls
   its storage location; with `PersistCache = false` a non persistent store shared by all the views is used); on Windows the switches are passed to the browser process and `CachePath` is the user data folder (see below).
